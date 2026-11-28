@@ -589,22 +589,7 @@ class SesionAvanceEstudiantilController extends Controller
         // 2. ADJUNTAR LOS HORARIOS A LOS ESTUDIANTES OBTENIDOS
         $estudiantesIds = collect($paginated->items())->pluck('infoestudiantesifas_id')->toArray();
         if (!empty($estudiantesIds)) {
-            $ultimosAvances = DB::table('sesiones_avance_estudiantil as sesion')
-                ->whereIn('sesion.infoestudiantesifas_id', $estudiantesIds)
-                ->where('sesion.planteldocentes_id', $docenteId)
-                ->where('sesion.tipo_asignacion', $tipo)
-                ->where('sesion.id', '=', function ($ultima) {
-                    $ultima->select('anterior.id')
-                        ->from('sesiones_avance_estudiantil as anterior')
-                        ->whereColumn('anterior.infoestudiantesifas_id', 'sesion.infoestudiantesifas_id')
-                        ->whereColumn('anterior.planteldocentes_id', 'sesion.planteldocentes_id')
-                        ->whereColumn('anterior.tipo_asignacion', 'sesion.tipo_asignacion')
-                        ->orderByDesc('anterior.fecha')
-                        ->orderByDesc('anterior.id')
-                        ->limit(1);
-                })
-                ->get(['sesion.infoestudiantesifas_id', 'sesion.avance_texto'])
-                ->keyBy('infoestudiantesifas_id');
+            $estadosAvance = $this->estadosAvanceEstudiantes($estudiantesIds, $docenteId, $tipo);
 
             $horarios = DB::table('horarios_estudiantes')
                 ->whereIn('infoestudiantesifas_id', $estudiantesIds)
@@ -615,23 +600,49 @@ class SesionAvanceEstudiantilController extends Controller
 
             foreach ($paginated->items() as $item) {
                 $item->horarios = $horarios->get($item->infoestudiantesifas_id, []);
-                $avance = $ultimosAvances->get($item->infoestudiantesifas_id)?->avance_texto;
-                $texto = $avance === null ? null : mb_strtoupper(html_entity_decode(strip_tags($avance), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
-                $sinContenido = $texto === null || (
-                    preg_match('/[^\s\x{00A0}\x{200B}\x{FEFF}]/u', $texto) === 0
-                    && !preg_match('/<(?:img|video|audio|iframe|object|embed|svg|canvas)\b/i', $avance)
-                );
-                $item->estado_avance = match (true) {
-                    $sinContenido => 'sin_avance',
-                    str_contains($texto, 'RETIRADO') => 'retirado',
-                    str_contains($texto, 'ABANDONO') => 'abandono',
-                    default => 'normal',
-                };
+                $item->estado_avance = $estadosAvance[$item->infoestudiantesifas_id];
             }
         }
 
         return response()->json($paginated);
         // return response()->json($paginated);
+    }
+
+    private function estadosAvanceEstudiantes(array $ids, int $docenteId, string $tipo): array
+    {
+        $ultimosAvances = DB::table('sesiones_avance_estudiantil as sesion')
+            ->whereIn('sesion.infoestudiantesifas_id', $ids)
+            ->where('sesion.planteldocentes_id', $docenteId)
+            ->where('sesion.tipo_asignacion', $tipo)
+            ->where('sesion.id', '=', function ($ultima) {
+                $ultima->select('anterior.id')
+                    ->from('sesiones_avance_estudiantil as anterior')
+                    ->whereColumn('anterior.infoestudiantesifas_id', 'sesion.infoestudiantesifas_id')
+                    ->whereColumn('anterior.planteldocentes_id', 'sesion.planteldocentes_id')
+                    ->whereColumn('anterior.tipo_asignacion', 'sesion.tipo_asignacion')
+                    ->orderByDesc('anterior.fecha')
+                    ->orderByDesc('anterior.id')
+                    ->limit(1);
+            })
+            ->get(['sesion.infoestudiantesifas_id', 'sesion.avance_texto'])
+            ->keyBy('infoestudiantesifas_id');
+
+        $estados = [];
+        foreach ($ids as $id) {
+            $avance = $ultimosAvances->get($id)?->avance_texto;
+            $texto = $avance === null ? null : mb_strtoupper(html_entity_decode(strip_tags($avance), ENT_QUOTES | ENT_HTML5, 'UTF-8'));
+            $sinContenido = $texto === null || (
+                preg_match('/[^\s\x{00A0}\x{200B}\x{FEFF}]/u', $texto) === 0
+                && !preg_match('/<(?:img|video|audio|iframe|object|embed|svg|canvas)\b/i', $avance)
+            );
+            $estados[$id] = match (true) {
+                $sinContenido => 'sin_avance',
+                str_contains($texto, 'RETIRADO') => 'retirado',
+                str_contains($texto, 'ABANDONO') => 'abandono',
+                default => 'normal',
+            };
+        }
+        return $estados;
     }
 
     /**
@@ -1108,6 +1119,173 @@ class SesionAvanceEstudiantilController extends Controller
     // ─────────────────────────────────────────────────────
     // COMPARACIÓN: sesiones de múltiples estudiantes
     // ─────────────────────────────────────────────────────
+    public function prepararAvanceGrupal(Request $request)
+    {
+        $docente = $request->user();
+        if (!($docente instanceof Planteldocentes)) {
+            return response()->json(['message' => 'Solo los docentes pueden modificar avances.'], 403);
+        }
+        $datos = $request->validate([
+            'info_ids' => 'required|array|min:1',
+            'info_ids.*' => 'required|integer|min:1|distinct',
+            'tipo_asignacion' => 'required|in:ESPECIALIDAD,PRACTICA_CONJUNTOS,COMPLEMENTARIO',
+        ]);
+        $ids = array_map('intval', $datos['info_ids']);
+        $tipo = $datos['tipo_asignacion'];
+        $anioId = $this->resolveAnioId($request);
+        $autorizados = $this->queryMisEstudiantesBase($docente, $tipo, null, $anioId)
+            ->whereIn('info.id', $ids)->get()->pluck('infoestudiantesifas_id')->map(fn ($id) => (int) $id)->all();
+        if (count($autorizados) !== count($ids)) {
+            return response()->json(['message' => 'Hay estudiantes que no pertenecen a esta asignación o gestión.'], 403);
+        }
+
+        $this->validarGestionesAvanceGrupal($ids, $tipo);
+        $fecha = now('America/La_Paz')->toDateString();
+        $sesiones = $this->sesionesHoyGrupales($ids, (int) $docente->id, $tipo, $fecha);
+        $estados = $this->estadosAvanceEstudiantes($ids, (int) $docente->id, $tipo);
+        $resultado = [];
+        foreach ($ids as $id) {
+            $hoy = $sesiones->get($id, collect());
+            if ($hoy->count() > 1) {
+                throw ValidationException::withMessages(['estudiantes' => "El estudiante $id tiene varias sesiones hoy. Resuélvalo antes de continuar."]);
+            }
+            $resultado[] = [
+                'id' => $id,
+                'estado_avance' => $estados[$id],
+                'existe_hoy' => $hoy->isNotEmpty(),
+                'version' => $this->versionSesionGrupal($hoy->first()),
+                'asistencia_hoy' => $hoy->first()?->asistencia,
+                'avance_hoy' => $hoy->first()?->avance_texto,
+                'sugerencia_hoy' => $hoy->first()?->sugerencia,
+            ];
+        }
+        return response()->json(['fecha' => $fecha, 'estudiantes' => $resultado]);
+    }
+
+    public function guardarAvanceGrupal(Request $request)
+    {
+        $docente = $request->user();
+        if (!($docente instanceof Planteldocentes)) {
+            return response()->json(['message' => 'Solo los docentes pueden modificar avances.'], 403);
+        }
+        $datos = $request->validate([
+            'fecha' => 'required|date_format:Y-m-d',
+            'tipo_asignacion' => 'required|in:ESPECIALIDAD,PRACTICA_CONJUNTOS,COMPLEMENTARIO',
+            'evaluacion' => 'required|integer|min:1|max:4',
+            'avance_texto' => 'present|nullable|string',
+            'sugerencia' => 'present|nullable|string',
+            'estudiantes' => 'required|array|min:1',
+            'estudiantes.*.id' => 'required|integer|min:1|distinct',
+            'estudiantes.*.version' => 'required|string|size:64',
+            'estudiantes.*.asistencia' => 'required|in:P,A,F,L',
+            'estudiantes.*.estrellas' => 'required|integer|min:0|max:5',
+        ]);
+        if ($datos['fecha'] !== now('America/La_Paz')->toDateString()) {
+            throw ValidationException::withMessages(['fecha' => 'La fecha cambió. Vuelva a abrir el avance grupal.']);
+        }
+        foreach ($datos['estudiantes'] as $estudiante) {
+            if (in_array($estudiante['asistencia'], ['F', 'L'], true) && (int) $estudiante['estrellas'] !== 0) {
+                throw ValidationException::withMessages(['estudiantes' => 'Las faltas y licencias deben tener 0 estrellas.']);
+            }
+        }
+        $ids = array_map('intval', array_column($datos['estudiantes'], 'id'));
+        $tipo = $datos['tipo_asignacion'];
+        $anioId = $this->resolveAnioId($request);
+
+        $resultado = DB::transaction(function () use ($datos, $docente, $ids, $tipo, $anioId) {
+            DB::table('infoestudiantesifas')->whereIn('id', $ids)->orderBy('id')->lockForUpdate()->get(['id']);
+            $autorizados = $this->queryMisEstudiantesBase($docente, $tipo, null, $anioId)
+                ->whereIn('info.id', $ids)->get()->pluck('infoestudiantesifas_id')->map(fn ($id) => (int) $id)->all();
+            if (count($autorizados) !== count($ids)) {
+                abort(403, 'Hay estudiantes que no pertenecen a esta asignación o gestión.');
+            }
+            $this->validarGestionesAvanceGrupal($ids, $tipo);
+            $hoy = $this->sesionesHoyGrupales($ids, (int) $docente->id, $tipo, $datos['fecha'], true);
+            foreach ($datos['estudiantes'] as $estudiante) {
+                $sesiones = $hoy->get($estudiante['id'], collect());
+                if ($sesiones->count() > 1 || !hash_equals($this->versionSesionGrupal($sesiones->first()), $estudiante['version'])) {
+                    throw ValidationException::withMessages(['estudiantes' => "La sesión de hoy del estudiante {$estudiante['id']} cambió o está duplicada. Vuelva a abrir el avance grupal."]);
+                }
+            }
+
+            $anteriores = DB::table('sesiones_avance_estudiantil as sesion')
+                ->whereIn('sesion.infoestudiantesifas_id', $ids)
+                ->where('sesion.planteldocentes_id', $docente->id)
+                ->where('sesion.tipo_asignacion', $tipo)
+                ->where('sesion.fecha', '<', $datos['fecha'])
+                ->where('sesion.id', '=', function ($ultima) use ($datos) {
+                    $ultima->select('anterior.id')->from('sesiones_avance_estudiantil as anterior')
+                        ->whereColumn('anterior.infoestudiantesifas_id', 'sesion.infoestudiantesifas_id')
+                        ->whereColumn('anterior.planteldocentes_id', 'sesion.planteldocentes_id')
+                        ->whereColumn('anterior.tipo_asignacion', 'sesion.tipo_asignacion')
+                        ->where('anterior.fecha', '<', $datos['fecha'])
+                        ->orderByDesc('anterior.fecha')->orderByDesc('anterior.id')->limit(1);
+                })->get(['sesion.infoestudiantesifas_id', 'sesion.avance_texto', 'sesion.sugerencia'])
+                ->keyBy('infoestudiantesifas_id');
+
+            $creadas = 0;
+            $actualizadas = 0;
+            foreach ($datos['estudiantes'] as $estudiante) {
+                $id = (int) $estudiante['id'];
+                $actual = $hoy->get($id, collect())->first();
+                $campos = [
+                    'evaluacion' => $datos['evaluacion'],
+                    'estrellas' => $estudiante['estrellas'],
+                    'asistencia' => $estudiante['asistencia'],
+                ];
+                if (in_array($estudiante['asistencia'], ['F', 'L'], true)) {
+                    $anterior = $actual ?? $anteriores->get($id);
+                    $campos['avance_texto'] = $anterior->avance_texto ?? null;
+                    $campos['sugerencia'] = $anterior->sugerencia ?? null;
+                } else {
+                    $campos['avance_texto'] = $datos['avance_texto'];
+                    $campos['sugerencia'] = $datos['sugerencia'];
+                }
+                if ($actual) {
+                    SesionAvanceEstudiantil::whereKey($actual->id)->update($campos);
+                    $actualizadas++;
+                } else {
+                    SesionAvanceEstudiantil::create($campos + [
+                        'infoestudiantesifas_id' => $id,
+                        'planteldocentes_id' => (int) $docente->id,
+                        'tipo_asignacion' => $tipo,
+                        'fecha' => $datos['fecha'],
+                    ]);
+                    $creadas++;
+                }
+            }
+            return ['creadas' => $creadas, 'actualizadas' => $actualizadas];
+        });
+        return response()->json($resultado);
+    }
+
+    private function validarGestionesAvanceGrupal(array $ids, string $tipo): void
+    {
+        $gestiones = $this->gestionesPorInscripcion($ids);
+        foreach ($ids as $id) {
+            if (count($gestiones[$id][$tipo] ?? []) > 1) {
+                throw ValidationException::withMessages(['estudiantes' => "El estudiante $id tiene la misma asignación en varias gestiones. Revise su inscripción antes de continuar."]);
+            }
+        }
+    }
+
+    private function sesionesHoyGrupales(array $ids, int $docenteId, string $tipo, string $fecha, bool $bloquear = false)
+    {
+        $query = DB::table('sesiones_avance_estudiantil')
+            ->whereIn('infoestudiantesifas_id', $ids)
+            ->where('planteldocentes_id', $docenteId)
+            ->where('tipo_asignacion', $tipo)
+            ->whereDate('fecha', $fecha)
+            ->orderBy('id');
+        if ($bloquear) $query->lockForUpdate();
+        return $query->get()->groupBy('infoestudiantesifas_id');
+    }
+
+    private function versionSesionGrupal(?object $sesion): string
+    {
+        return hash('sha256', json_encode($sesion, JSON_THROW_ON_ERROR));
+    }
+
     public function comparacion(Request $request)
     {
         $user = $request->user();
@@ -1158,7 +1336,10 @@ class SesionAvanceEstudiantilController extends Controller
             $grouped[$id][] = $s;
         }
 
-        return response()->json(['data' => $grouped]);
+        return response()->json([
+            'data' => $grouped,
+            'estados_avance' => $this->estadosAvanceEstudiantes(array_map('intval', $infoIds), $docenteId, $tipo),
+        ]);
     }
 
     // ─────────────────────────────────────────────────────

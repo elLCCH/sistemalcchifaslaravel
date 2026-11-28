@@ -214,6 +214,175 @@ class MisEstudiantesLiveTest extends TestCase
         $this->assertSame(['sin_avance', 'sin_avance', 'sin_avance', 'sin_avance', 'normal'], array_column($resultado['data'], 'estado_avance'));
     }
 
+    public function test_comparacion_devuelve_estados_del_ultimo_avance_sin_filtrar_por_evaluacion(): void
+    {
+        DB::table('sesiones_avance_estudiantil')->insert([
+            ['infoestudiantesifas_id' => 1, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-01-01', 'evaluacion' => 1, 'avance_texto' => 'Activo'],
+            ['infoestudiantesifas_id' => 1, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-02-01', 'evaluacion' => 2, 'avance_texto' => '<p>Re<strong>tirado</strong></p>'],
+            ['infoestudiantesifas_id' => 2, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-01-01', 'evaluacion' => 1, 'avance_texto' => 'Abandono'],
+            ['infoestudiantesifas_id' => 3, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-01-01', 'evaluacion' => 1, 'avance_texto' => null],
+            ['infoestudiantesifas_id' => 4, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-01-01', 'evaluacion' => 1, 'avance_texto' => '<p><img src="imagen.png"></p>'],
+            ['infoestudiantesifas_id' => 5, 'planteldocentes_id' => 2, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => '2026-01-01', 'evaluacion' => 1, 'avance_texto' => 'Activo'],
+        ]);
+        $docente = new Planteldocentes();
+        $docente->id = 1;
+        $request = Request::create('/', 'POST', ['info_ids' => [1, 2, 3, 4, 5], 'tipo_asignacion' => 'ESPECIALIDAD', 'evaluacion' => 1]);
+        $request->setUserResolver(fn () => $docente);
+
+        $resultado = (new SesionAvanceEstudiantilController())->comparacion($request)->getData(true);
+        $this->assertSame([1 => 'retirado', 2 => 'abandono', 3 => 'sin_avance', 4 => 'normal', 5 => 'sin_avance'], $resultado['estados_avance']);
+        $this->assertCount(1, $resultado['data'][1]);
+        $this->assertSame('Activo', $resultado['data'][1][0]['avance_texto']);
+    }
+
+    public function test_avance_grupal_crea_y_actualiza_hoy_y_preserva_textos_individuales_para_faltas_y_licencias(): void
+    {
+        $hoy = now('America/La_Paz')->toDateString();
+        $ayer = now('America/La_Paz')->subDay()->toDateString();
+        DB::table('sesiones_avance_estudiantil')->insert([
+            ['infoestudiantesifas_id' => 1, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => $hoy, 'evaluacion' => 1, 'avance_texto' => 'Anterior hoy', 'sugerencia' => 'Anterior', 'asistencia' => 'F', 'estrellas' => 1],
+            ['infoestudiantesifas_id' => 2, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => $ayer, 'evaluacion' => 1, 'avance_texto' => 'Retirado', 'sugerencia' => 'Previo', 'asistencia' => null, 'estrellas' => null],
+            ['infoestudiantesifas_id' => 3, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD', 'fecha' => $hoy, 'evaluacion' => 1, 'avance_texto' => 'Abandono', 'sugerencia' => 'Conservar', 'asistencia' => null, 'estrellas' => null],
+        ]);
+        $docente = new Planteldocentes();
+        $docente->id = 1;
+        $docente->instituciones_id = 1;
+        $controller = new SesionAvanceEstudiantilController();
+        $preparar = Request::create('/', 'POST', ['info_ids' => [1, 2, 3, 4, 5], 'tipo_asignacion' => 'ESPECIALIDAD']);
+        $preparar->setUserResolver(fn () => $docente);
+        $respuesta = $controller->prepararAvanceGrupal($preparar)->getData(true);
+        $this->assertSame(['normal', 'retirado', 'abandono', 'sin_avance', 'sin_avance'], array_column($respuesta['estudiantes'], 'estado_avance'));
+        $asistencias = ['P', 'F', 'L', 'F', 'A'];
+        $estudiantes = [];
+        foreach ($respuesta['estudiantes'] as $i => $est) {
+            $estudiantes[] = ['id' => $est['id'], 'version' => $est['version'], 'asistencia' => $asistencias[$i], 'estrellas' => in_array($asistencias[$i], ['F', 'L'], true) ? 0 : $i];
+        }
+        $guardar = Request::create('/', 'POST', [
+            'fecha' => $hoy, 'tipo_asignacion' => 'ESPECIALIDAD', 'evaluacion' => 3,
+            'avance_texto' => '<p>Común</p>', 'sugerencia' => '<p>Común sugerencia</p>', 'estudiantes' => $estudiantes,
+        ]);
+        $guardar->setUserResolver(fn () => $docente);
+        $this->assertSame(['creadas' => 3, 'actualizadas' => 2], $controller->guardarAvanceGrupal($guardar)->getData(true));
+        $sesiones = DB::table('sesiones_avance_estudiantil')->whereDate('fecha', $hoy)->orderBy('infoestudiantesifas_id')->get()->keyBy('infoestudiantesifas_id');
+        $this->assertSame(['<p>Común</p>', 'Retirado', 'Abandono', null, '<p>Común</p>'], $sesiones->pluck('avance_texto')->all());
+        $this->assertSame(['<p>Común sugerencia</p>', 'Previo', 'Conservar', null, '<p>Común sugerencia</p>'], $sesiones->pluck('sugerencia')->all());
+        $this->assertSame($asistencias, $sesiones->pluck('asistencia')->all());
+        $this->assertSame([0, 0, 0, 0, 4], $sesiones->pluck('estrellas')->all());
+        $this->assertSame([3, 3, 3, 3, 3], $sesiones->pluck('evaluacion')->all());
+
+        $reabierto = $controller->prepararAvanceGrupal($preparar)->getData(true);
+        $this->assertSame('<p>Común</p>', $reabierto['estudiantes'][0]['avance_hoy']);
+        $this->assertSame('<p>Común sugerencia</p>', $reabierto['estudiantes'][0]['sugerencia_hoy']);
+        $this->assertSame('P', $reabierto['estudiantes'][0]['asistencia_hoy']);
+        $nuevos = array_map(fn ($est) => ['id' => $est['id'], 'version' => $est['version'], 'asistencia' => 'P', 'estrellas' => 5], $reabierto['estudiantes']);
+        $segundaVez = Request::create('/', 'POST', [
+            'fecha' => $hoy, 'tipo_asignacion' => 'ESPECIALIDAD', 'evaluacion' => 4,
+            'avance_texto' => 'Corregido', 'sugerencia' => null, 'estudiantes' => $nuevos,
+        ]);
+        $segundaVez->setUserResolver(fn () => $docente);
+        $this->assertSame(['creadas' => 0, 'actualizadas' => 5], $controller->guardarAvanceGrupal($segundaVez)->getData(true));
+        $this->assertSame(5, DB::table('sesiones_avance_estudiantil')->whereDate('fecha', $hoy)->count());
+    }
+
+    public function test_avance_grupal_rechaza_cambios_concurrentes_y_estudiantes_no_asignados_sin_guardar_parcialmente(): void
+    {
+        $docente = new Planteldocentes();
+        $docente->id = 1;
+        $docente->instituciones_id = 1;
+        $controller = new SesionAvanceEstudiantilController();
+        $preparar = Request::create('/', 'POST', ['info_ids' => [1, 2], 'tipo_asignacion' => 'ESPECIALIDAD']);
+        $preparar->setUserResolver(fn () => $docente);
+        $respuesta = $controller->prepararAvanceGrupal($preparar)->getData(true);
+        DB::table('sesiones_avance_estudiantil')->insert([
+            'infoestudiantesifas_id' => 2, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD',
+            'fecha' => $respuesta['fecha'], 'evaluacion' => 1, 'avance_texto' => 'Agregado por otro usuario',
+        ]);
+        $estudiantes = array_map(fn ($est) => ['id' => $est['id'], 'version' => $est['version'], 'asistencia' => 'P', 'estrellas' => 5], $respuesta['estudiantes']);
+        $guardar = Request::create('/', 'POST', [
+            'fecha' => $respuesta['fecha'], 'tipo_asignacion' => 'ESPECIALIDAD', 'evaluacion' => 1,
+            'avance_texto' => 'Común', 'sugerencia' => null, 'estudiantes' => $estudiantes,
+        ]);
+        $guardar->setUserResolver(fn () => $docente);
+        $sinEvaluacion = Request::create('/', 'POST', [
+            'fecha' => $respuesta['fecha'], 'tipo_asignacion' => 'ESPECIALIDAD',
+            'avance_texto' => 'Común', 'sugerencia' => null, 'estudiantes' => $estudiantes,
+        ]);
+        $sinEvaluacion->setUserResolver(fn () => $docente);
+        try {
+            $controller->guardarAvanceGrupal($sinEvaluacion);
+            $this->fail('Se esperaba un error por evaluación faltante.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('evaluacion', $e->errors());
+        }
+        try {
+            $controller->guardarAvanceGrupal($guardar);
+            $this->fail('Se esperaba un error de concurrencia.');
+        } catch (ValidationException $e) {
+            $this->assertArrayHasKey('estudiantes', $e->errors());
+        }
+        $this->assertSame(1, DB::table('sesiones_avance_estudiantil')->count());
+        $noAutorizado = Request::create('/', 'POST', ['info_ids' => [1, 999], 'tipo_asignacion' => 'ESPECIALIDAD']);
+        $noAutorizado->setUserResolver(fn () => $docente);
+        $this->assertSame(403, $controller->prepararAvanceGrupal($noAutorizado)->getStatusCode());
+    }
+
+    public function test_avance_grupal_exige_cero_y_no_null_en_falta_o_licencia(): void
+    {
+        $docente = new Planteldocentes();
+        $docente->id = 1;
+        $docente->instituciones_id = 1;
+        $controller = new SesionAvanceEstudiantilController();
+        foreach (['F', 'L'] as $asistencia) {
+            foreach ([null, 3] as $estrellas) {
+                $request = Request::create('/', 'POST', [
+                    'fecha' => now('America/La_Paz')->toDateString(),
+                    'tipo_asignacion' => 'ESPECIALIDAD',
+                    'evaluacion' => 1,
+                    'avance_texto' => null,
+                    'sugerencia' => null,
+                    'estudiantes' => [['id' => 1, 'version' => str_repeat('a', 64), 'asistencia' => $asistencia, 'estrellas' => $estrellas]],
+                ]);
+                $request->setUserResolver(fn () => $docente);
+                try {
+                    $controller->guardarAvanceGrupal($request);
+                    $this->fail('Se esperaba un error de validación.');
+                } catch (ValidationException $e) {
+                    $this->assertNotEmpty($e->errors());
+                }
+            }
+        }
+        $this->assertSame(0, DB::table('sesiones_avance_estudiantil')->count());
+    }
+
+    public function test_avance_grupal_bloquea_sesiones_duplicadas_y_gestiones_ambiguas(): void
+    {
+        $docente = new Planteldocentes();
+        $docente->id = 1;
+        $docente->instituciones_id = 1;
+        $controller = new SesionAvanceEstudiantilController();
+        $request = Request::create('/', 'POST', ['info_ids' => [1], 'tipo_asignacion' => 'ESPECIALIDAD']);
+        $request->setUserResolver(fn () => $docente);
+        $sesion = ['infoestudiantesifas_id' => 1, 'planteldocentes_id' => 1, 'tipo_asignacion' => 'ESPECIALIDAD',
+            'fecha' => now('America/La_Paz')->toDateString(), 'evaluacion' => 1];
+        DB::table('sesiones_avance_estudiantil')->insert([$sesion, $sesion]);
+        try {
+            $controller->prepararAvanceGrupal($request);
+            $this->fail('Se esperaba un error por duplicados.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('varias sesiones hoy', $e->errors()['estudiantes'][0]);
+        }
+        DB::table('anios')->insert(['id' => 2025, 'Predeterminado' => 'NO', 'Anio' => '2025']);
+        DB::table('plandeestudios')->insert(['id' => 2, 'anio_id' => 2025, 'ModoMateria' => 'MODO INSTRUMENTOS DE ESPECIALIDAD']);
+        DB::table('materias')->insert(['id' => 2, 'plandeestudios_id' => 2]);
+        DB::table('calificaciones')->insert(['materias_id' => 2, 'infoestudiantesifas_id' => 1]);
+        try {
+            $controller->prepararAvanceGrupal($request);
+            $this->fail('Se esperaba un error por gestiones ambiguas.');
+        } catch (ValidationException $e) {
+            $this->assertStringContainsString('varias gestiones', $e->errors()['estudiantes'][0]);
+        }
+    }
+
     public function test_gestion_y_materia_asignada_se_aplican_en_todos_los_listados(): void
     {
         DB::table('anios')->insert([

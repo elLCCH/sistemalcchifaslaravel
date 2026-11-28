@@ -44,6 +44,112 @@ class ReporteSegundaInstanciaTest extends TestCase
         });
     }
 
+    public function test_by_info_filtra_materias_por_gestion_sin_exponer_otra_institucion(): void
+    {
+        Schema::create('anios', function (Blueprint $table) {
+            $table->integer('id'); $table->string('Anio'); $table->string('EdicionCalificaciones');
+        });
+        Schema::table('carreras', function (Blueprint $table) {
+            $table->string('Resolucion')->nullable(); $table->string('NombreCarrera')->nullable();
+            $table->string('CantidadEvaluaciones')->nullable(); $table->integer('LimiteMaxTeorico')->nullable();
+            $table->integer('LimiteMaxPractico')->nullable();
+        });
+        Schema::table('plandeestudios', function (Blueprint $table) {
+            $table->string('SiglaMateria')->nullable(); $table->integer('RangoLvlCurso')->nullable(); $table->string('ModoMateria')->nullable();
+        });
+        Schema::table('infoestudiantesifas', function (Blueprint $table) {
+            $table->integer('planteldocadmins_id')->nullable(); $table->integer('planteldocadmins_idPC')->nullable(); $table->integer('planteldocadmins_idOtros')->nullable();
+        });
+        Schema::create('planteldocentes', function (Blueprint $table) {
+            $table->integer('id'); $table->integer('instituciones_id'); $table->string('Nombres'); $table->string('Apellidos');
+        });
+        Schema::create('planteldocentesmaterias', function (Blueprint $table) {
+            $table->integer('materias_id'); $table->integer('planteldocentes_id');
+        });
+        Schema::table('materias', function (Blueprint $table) {
+            $table->string('EstadoHabilitacion')->nullable();
+        });
+        DB::table('infoestudiantesifas')->insert(['id' => 1, 'estudiantesifas_id' => 1, 'instituciones_id' => 1]);
+        DB::table('anios')->insert([
+            ['id' => 1, 'Anio' => '2025', 'EdicionCalificaciones' => 'HABILITADO'],
+            ['id' => 2, 'Anio' => '2026', 'EdicionCalificaciones' => 'HABILITADO'],
+        ]);
+        DB::table('carreras')->insert([['id' => 1, 'instituciones_id' => 1], ['id' => 2, 'instituciones_id' => 2]]);
+        foreach ([[1, 1, 1], [2, 1, 2], [3, 2, 2]] as [$id, $carrera, $anio]) {
+            DB::table('plandeestudios')->insert(['id' => $id, 'carreras_id' => $carrera, 'anio_id' => $anio, 'LvlCurso' => 'Primero', 'NombreMateria' => "Materia $id", 'Rango' => $id]);
+            DB::table('materias')->insert(['id' => $id, 'plandeestudios_id' => $id, 'Paralelo' => 'A']);
+            DB::table('calificaciones')->insert(['id' => $id, 'infoestudiantesifas_id' => 1, 'materias_id' => $id]);
+        }
+        $request = Request::create('/', 'GET', ['anio_id' => 2]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => 1]);
+        $result = (new CalificacionesController())->byInfo($request, 1)->getData(true);
+        $this->assertSame([2], array_column($result['data'], 'id'));
+        $this->assertSame(1, $result['meta']['total']);
+    }
+
+    public function test_busqueda_usa_gestion_y_filtros_de_la_misma_asignacion(): void
+    {
+        Schema::table('carreras', function (Blueprint $table) { $table->string('Nivel')->nullable(); });
+        Schema::create('instituciones', function (Blueprint $table) { $table->integer('id'); $table->string('Nombre'); });
+        DB::table('instituciones')->insert([['id' => 1, 'Nombre' => 'Uno'], ['id' => 2, 'Nombre' => 'Dos']]);
+        DB::table('carreras')->insert([['id' => 1, 'instituciones_id' => 1, 'Nivel' => 'Superior'], ['id' => 2, 'instituciones_id' => 2, 'Nivel' => 'Superior']]);
+        foreach ([1, 2, 3] as $id) {
+            DB::table('estudiantesifas')->insert(['id' => $id, 'Nombre' => "Ana$id", 'Ap_Paterno' => 'Perez', 'Ap_Materno' => '', 'CI' => "123$id"]);
+            DB::table('infoestudiantesifas')->insert(['id' => $id, 'estudiantesifas_id' => $id, 'instituciones_id' => $id === 3 ? 2 : 1]);
+        }
+        foreach ([[1, 1, 1, 'Primero', 'A', 1], [2, 1, 1, 'Segundo', 'B', 1], [3, 1, 2, 'Primero', 'A', 2], [4, 2, 1, 'Primero', 'A', 3], [5, 1, 2, 'Primero', 'B', 1]] as [$id, $carrera, $anio, $curso, $paralelo, $info]) {
+            DB::table('plandeestudios')->insert(['id' => $id, 'carreras_id' => $carrera, 'anio_id' => $anio, 'LvlCurso' => $curso, 'NombreMateria' => "Materia $id", 'Rango' => $id]);
+            DB::table('materias')->insert(['id' => $id, 'plandeestudios_id' => $id, 'Paralelo' => $paralelo]);
+            DB::table('calificaciones')->insert(['id' => $id, 'infoestudiantesifas_id' => $info, 'materias_id' => $id]);
+        }
+        $controller = new CalificacionesController();
+        $buscar = function (array $params) use ($controller) {
+            $request = Request::create('/', 'GET', $params);
+            $request->setUserResolver(fn () => (object) ['instituciones_id' => 1]);
+            return $controller->buscarEstudiantes($request)->getData(true);
+        };
+        $result = $buscar(['anio_id' => 1, 'nivel' => 'Superior', 'curso' => 'Primero', 'paralelo' => 'A']);
+        $this->assertSame([1], array_column($result['data'], 'id'));
+        $this->assertSame(['Primero', 'Segundo'], $result['opciones']['cursos']);
+        $this->assertSame([], $buscar(['anio_id' => 1, 'curso' => 'Primero', 'paralelo' => 'B'])['data']);
+        $this->assertSame([1, 2], array_column($buscar(['anio_id' => 2])['data'], 'id'));
+        $this->assertSame([1], array_column($buscar(['anio_id' => 1, 'search' => 'Perez Ana1'])['data'], 'id'));
+    }
+
+    public function test_by_info_devuelve_docentes_segun_modo_y_estudiante(): void
+    {
+        Schema::create('anios', function (Blueprint $table) { $table->integer('id'); $table->string('Anio'); $table->string('EdicionCalificaciones'); });
+        Schema::table('carreras', function (Blueprint $table) {
+            $table->string('Resolucion')->nullable(); $table->string('NombreCarrera')->nullable(); $table->string('CantidadEvaluaciones')->nullable();
+            $table->integer('LimiteMaxTeorico')->nullable(); $table->integer('LimiteMaxPractico')->nullable();
+        });
+        Schema::table('plandeestudios', function (Blueprint $table) { $table->string('SiglaMateria')->nullable(); $table->integer('RangoLvlCurso')->nullable(); $table->string('ModoMateria')->nullable(); });
+        Schema::table('materias', function (Blueprint $table) { $table->string('EstadoHabilitacion')->nullable(); });
+        Schema::table('infoestudiantesifas', function (Blueprint $table) {
+            $table->integer('planteldocadmins_id')->nullable(); $table->integer('planteldocadmins_idPC')->nullable(); $table->integer('planteldocadmins_idOtros')->nullable();
+        });
+        Schema::create('planteldocentes', function (Blueprint $table) { $table->integer('id'); $table->integer('instituciones_id'); $table->string('Nombres'); $table->string('Apellidos'); });
+        Schema::create('planteldocentesmaterias', function (Blueprint $table) { $table->integer('materias_id'); $table->integer('planteldocentes_id'); });
+        DB::table('infoestudiantesifas')->insert(['id' => 1, 'estudiantesifas_id' => 1, 'instituciones_id' => 1, 'planteldocadmins_id' => 2, 'planteldocadmins_idPC' => 3, 'planteldocadmins_idOtros' => 4]);
+        DB::table('carreras')->insert(['id' => 1, 'instituciones_id' => 1]);
+        DB::table('anios')->insert(['id' => 1, 'Anio' => '2026', 'EdicionCalificaciones' => 'HABILITADO']);
+        foreach ([1, 2, 3, 4, 5] as $id) DB::table('planteldocentes')->insert(['id' => $id, 'instituciones_id' => $id === 4 ? 2 : 1, 'Nombres' => "Nombre$id", 'Apellidos' => 'Docente']);
+        foreach ([1 => 'NORMAL', 2 => 'MODO INSTRUMENTOS DE ESPECIALIDAD', 3 => 'MODO PRÁCTICA DE CONJUNTOS', 4 => 'MODO INSTRUMENTO COMPLEMENTARIO', 5 => 'NORMAL'] as $id => $modo) {
+            DB::table('plandeestudios')->insert(['id' => $id, 'carreras_id' => 1, 'anio_id' => 1, 'LvlCurso' => 'Primero', 'NombreMateria' => "Materia $id", 'Rango' => $id, 'ModoMateria' => $modo]);
+            DB::table('materias')->insert(['id' => $id, 'plandeestudios_id' => $id, 'Paralelo' => 'A']);
+            DB::table('calificaciones')->insert(['id' => $id, 'infoestudiantesifas_id' => 1, 'materias_id' => $id]);
+        }
+        DB::table('planteldocentesmaterias')->insert([['materias_id' => 1, 'planteldocentes_id' => 1], ['materias_id' => 1, 'planteldocentes_id' => 5], ['materias_id' => 2, 'planteldocentes_id' => 1]]);
+        $request = Request::create('/', 'GET', ['anio_id' => 1]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => 1]);
+        $rows = (new CalificacionesController())->byInfo($request, 1)->getData(true)['data'];
+        $this->assertSame(['Docente Nombre1', 'Docente Nombre5'], $rows[0]['docentes']);
+        $this->assertSame(['Docente Nombre2'], $rows[1]['docentes']);
+        $this->assertSame(['Docente Nombre3'], $rows[2]['docentes']);
+        $this->assertSame(['Docente no disponible (ID 4)'], $rows[3]['docentes']);
+        $this->assertSame([], $rows[4]['docentes']);
+    }
+
     public function test_returns_all_assigned_subjects_in_same_year_and_institution_for_selected_students(): void
     {
         DB::table('estudiantesifas')->insert(['id' => 1, 'Ap_Paterno' => 'Perez', 'Ap_Materno' => '', 'Nombre' => 'Ana', 'CI' => '123']);

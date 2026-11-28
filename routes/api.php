@@ -120,6 +120,8 @@ Route::prefix('v1/sesiones-avance')->middleware(['auth:sanctum', UpdateTokenExpi
     Route::post('/calificaciones-grupales', [SesionAvanceEstudiantilController::class, 'calificacionesGrupales']);
     Route::get('/resumen-baterias', [SesionAvanceEstudiantilController::class, 'resumenBaterias']);
     Route::post('/comparacion',    [SesionAvanceEstudiantilController::class, 'comparacion']);
+    Route::post('/avance-grupal/preparar', [SesionAvanceEstudiantilController::class, 'prepararAvanceGrupal']);
+    Route::post('/avance-grupal/guardar', [SesionAvanceEstudiantilController::class, 'guardarAvanceGrupal']);
     Route::get('/mis-sesiones',    [SesionAvanceEstudiantilController::class, 'misSesionesEstudiante']);
     Route::post('/terminar-clase', [SesionAvanceEstudiantilController::class, 'terminarClase']);
     Route::post('/deshacer-terminar-clase', [SesionAvanceEstudiantilController::class, 'deshacerTerminarClase']);
@@ -223,6 +225,7 @@ Route::middleware(['auth:sanctum', AuditMiddleware::class, UpdateTokenExpiration
     // =========================
     Route::get('/calificaciones', [CalificacionesController::class, 'index'])->middleware([CheckAbilities::class . ':CREADOR,TÉCNICO,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A),PRACTICANTE,OTRO(A),DOCENTE,ASIGNADOR_DE_MATERIAS_ESTUDIANTES,PRACTICANTE']);
     // Rutas específicas ANTES del wildcard {id}
+    Route::get('calificaciones/buscar-estudiantes', [CalificacionesController::class, 'buscarEstudiantes'])->middleware([CheckAbilities::class . ':CREADOR,TÉCNICO,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A),PRACTICANTE,OTRO(A),ASIGNADOR_DE_MATERIAS_ESTUDIANTES']);
     Route::get('calificaciones/by-info/{infoId}', [CalificacionesController::class, 'byInfo'])->middleware([CheckAbilities::class . ':CREADOR,TÉCNICO,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A),PRACTICANTE,OTRO(A),DOCENTE,ASIGNADOR_DE_MATERIAS_ESTUDIANTES,PRACTICANTE']);
     Route::get('calificaciones/by-info-docente/{infoId}', [CalificacionesController::class, 'byInfoDocente'])->middleware([CheckAbilities::class . ':DOCENTE']);
     Route::get('calificaciones/materias-para-boletines-docente', [CalificacionesController::class, 'materiasParaBoletinesDocente'])->middleware([CheckAbilities::class . ':CREADOR,TÉCNICO,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A)']);

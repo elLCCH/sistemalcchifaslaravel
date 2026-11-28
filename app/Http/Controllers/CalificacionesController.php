@@ -242,14 +242,8 @@ class CalificacionesController extends Controller
         $s = trim((string) ($raw ?? ''));
         if ($s === '') return 4;
 
-        if (preg_match('/(\d+)/', $s, $m)) {
-            $n = (int) $m[1];
-        } else {
-            $n = (int) $raw;
-        }
-
-        if ($n < 1 || $n > 4) return 4;
-        return $n;
+        $n = \App\Support\EstadoEvaluaciones::cantidad($s);
+        return $n !== null && $n >= 1 ? $n : 4;
     }
 
     private function getEvaluationMode($estado): string
@@ -474,6 +468,59 @@ class CalificacionesController extends Controller
         return response()->json(['data' => array_values($grouped)]);
     }
 
+    public function buscarEstudiantes(Request $request)
+    {
+        $user = $request->user();
+        if (!$user || $this->isDocenteUser($user)) abort(403);
+        $data = $request->validate([
+            'anio_id' => ['required', 'integer', 'min:1'],
+            'search' => ['nullable', 'string', 'max:150'],
+            'nivel' => ['nullable', 'string', 'max:100'],
+            'curso' => ['nullable', 'string', 'max:100'],
+            'paralelo' => ['nullable', 'string', 'max:100'],
+            'per_page' => ['nullable', 'integer', 'min:1', 'max:100'],
+        ]);
+        $asignaciones = DB::table('calificaciones as cal')
+            ->join('infoestudiantesifas as info', 'info.id', '=', 'cal.infoestudiantesifas_id')
+            ->join('materias as m', 'm.id', '=', 'cal.materias_id')
+            ->join('plandeestudios as p', 'p.id', '=', 'm.plandeestudios_id')
+            ->join('carreras as ca', 'ca.id', '=', 'p.carreras_id')
+            ->whereColumn('ca.instituciones_id', 'info.instituciones_id')
+            ->where('p.anio_id', $data['anio_id']);
+        if (!$this->isSuperAdmin($user)) $asignaciones->where('info.instituciones_id', (int) $user->instituciones_id);
+
+        $opciones = (clone $asignaciones)->select('ca.Nivel', 'p.LvlCurso', 'm.Paralelo')->distinct()->get();
+        $valores = fn ($campo) => $opciones->pluck($campo)->map(fn ($v) => trim((string) $v))
+            ->filter(fn ($v) => $v !== '')->unique()->sort()->values();
+
+        foreach (['nivel' => 'ca.Nivel', 'curso' => 'p.LvlCurso', 'paralelo' => 'm.Paralelo'] as $filtro => $columna) {
+            if (!empty($data[$filtro])) $asignaciones->whereRaw("TRIM(COALESCE($columna, '')) = ?", [trim($data[$filtro])]);
+        }
+        $query = DB::table('infoestudiantesifas as info')
+            ->join('estudiantesifas as e', 'e.id', '=', 'info.estudiantesifas_id')
+            ->leftJoin('instituciones as i', 'i.id', '=', 'info.instituciones_id')
+            ->whereIn('info.id', (clone $asignaciones)->select('cal.infoestudiantesifas_id'))
+            ->select('info.id', 'e.Ap_Paterno', 'e.Ap_Materno', 'e.Nombre', 'e.CI', 'i.Nombre as NombreInstitucion');
+
+        foreach (preg_split('/\s+/', trim($data['search'] ?? ''), -1, PREG_SPLIT_NO_EMPTY) as $palabra) {
+            $query->where(function ($q) use ($palabra) {
+                foreach (['e.Ap_Paterno', 'e.Ap_Materno', 'e.Nombre', 'e.CI'] as $campo) {
+                    $q->orWhere($campo, 'like', '%' . $palabra . '%');
+                }
+            });
+        }
+        $pagina = $query->orderBy('e.Ap_Paterno')->orderBy('e.Ap_Materno')->orderBy('e.Nombre')->orderBy('info.id')
+            ->paginate($data['per_page'] ?? 10);
+        return response()->json([
+            'data' => $pagina->items(),
+            'meta' => [
+                'current_page' => $pagina->currentPage(), 'per_page' => $pagina->perPage(), 'total' => $pagina->total(),
+                'last_page' => $pagina->lastPage(), 'from' => $pagina->firstItem(), 'to' => $pagina->lastItem(),
+            ],
+            'opciones' => ['niveles' => $valores('Nivel'), 'cursos' => $valores('LvlCurso'), 'paralelos' => $valores('Paralelo')],
+        ]);
+    }
+
     public function byInfo(Request $request, $infoId)
     {
         $user = $request->user();
@@ -501,6 +548,8 @@ class CalificacionesController extends Controller
             abort(404);
         }
 
+        $validated = $request->validate(['anio_id' => ['nullable', 'integer', 'min:1']]);
+
         $query = Calificaciones::query()
             ->join('materias', 'calificaciones.materias_id', '=', 'materias.id')
             ->join('plandeestudios', 'materias.plandeestudios_id', '=', 'plandeestudios.id')
@@ -515,6 +564,7 @@ class CalificacionesController extends Controller
                 'plandeestudios.NombreMateria',
                 'plandeestudios.SiglaMateria',
                 'plandeestudios.LvlCurso',
+                'plandeestudios.ModoMateria',
                 'plandeestudios.anio_id',
                 'plandeestudios.carreras_id',
                 'anios.Anio',
@@ -531,6 +581,10 @@ class CalificacionesController extends Controller
             ->orderBy('plandeestudios.Rango')
             ->orderBy('plandeestudios.NombreMateria');
 
+        if (!empty($validated['anio_id'])) {
+            $query->where('plandeestudios.anio_id', $validated['anio_id']);
+        }
+
         $perPage = (int) $request->query('per_page', 200);
         if ($perPage < 1) {
             $perPage = 200;
@@ -540,9 +594,40 @@ class CalificacionesController extends Controller
         }
 
         $paginator = $query->paginate($perPage);
+        $items = $paginator->items();
+        $materiaIds = collect($items)->pluck('materias_id')->unique()->values();
+        $docentesPorMateria = DB::table('planteldocentesmaterias as pdm')
+            ->join('planteldocentes as d', 'd.id', '=', 'pdm.planteldocentes_id')
+            ->whereIn('pdm.materias_id', $materiaIds)
+            ->where('d.instituciones_id', $infoInstitucionId)
+            ->select('pdm.materias_id', 'd.id', 'd.Nombres', 'd.Apellidos')->get()->groupBy('materias_id');
+        $info = DB::table('infoestudiantesifas')->where('id', $infoId)
+            ->first(['planteldocadmins_id', 'planteldocadmins_idPC', 'planteldocadmins_idOtros']);
+        $docentesEspeciales = DB::table('planteldocentes')
+            ->where('instituciones_id', $infoInstitucionId)
+            ->whereIn('id', array_filter([$info->planteldocadmins_id, $info->planteldocadmins_idPC, $info->planteldocadmins_idOtros]))
+            ->select('id', 'Nombres', 'Apellidos')->get()->keyBy('id');
+        $modos = [
+            'MODO INSTRUMENTOS DE ESPECIALIDAD' => 'planteldocadmins_id',
+            'MODO PRÁCTICA DE CONJUNTOS' => 'planteldocadmins_idPC',
+            'MODO INSTRUMENTO COMPLEMENTARIO' => 'planteldocadmins_idOtros',
+        ];
+        foreach ($items as $item) {
+            $campo = $modos[trim((string) $item->ModoMateria)] ?? null;
+            if ($campo) {
+                $id = $info->$campo;
+                $docente = $id ? $docentesEspeciales->get($id) : null;
+                $docentes = $docente ? collect([$docente]) : collect();
+                $item->docentes = $docentes->map(fn ($d) => trim(($d->Apellidos ?? '') . ' ' . ($d->Nombres ?? '')))->values()->all();
+                if ($id && !$docente) $item->docentes = ["Docente no disponible (ID $id)"];
+            } else {
+                $item->docentes = ($docentesPorMateria->get($item->materias_id) ?? collect())
+                    ->unique('id')->map(fn ($d) => trim(($d->Apellidos ?? '') . ' ' . ($d->Nombres ?? '')))->values()->all();
+            }
+        }
 
         return response()->json([
-            'data' => $paginator->items(),
+            'data' => $items,
             'meta' => [
                 'current_page' => $paginator->currentPage(),
                 'per_page' => $paginator->perPage(),
@@ -909,6 +994,11 @@ class CalificacionesController extends Controller
             'enabled_evals' => ['nullable', 'array', 'size:4'],
             'enabled_evals.*' => ['nullable', 'boolean'],
             'admin_temp_enabled' => ['sometimes', 'boolean'],
+            'reject_blocked_changes' => ['sometimes', 'boolean'],
+            'expected_estado_habilitacion' => ['nullable', 'string'],
+            'expected_eval_count' => ['nullable', 'integer', 'min:0', 'max:4'],
+            'expected_max_teorico' => ['nullable', 'integer', 'min:0', 'max:100'],
+            'expected_max_practico' => ['nullable', 'integer', 'min:0', 'max:100'],
             'items' => ['required', 'array', 'min:1', 'max:500'],
             'items.*.id' => ['required', 'integer'],
             'items.*.Teorico1' => ['nullable', 'integer', 'min:0', 'max:100'],
@@ -960,6 +1050,15 @@ class CalificacionesController extends Controller
             return response()->json(['message' => 'Materia no encontrada'], 404);
         }
 
+        if (
+            (array_key_exists('expected_estado_habilitacion', $validated) && strtoupper(trim((string) $validated['expected_estado_habilitacion'])) !== strtoupper(trim((string) ($materiaMeta->EstadoHabilitacion ?? ''))))
+            || (isset($validated['expected_eval_count']) && (int) $validated['expected_eval_count'] !== \App\Support\EstadoEvaluaciones::cantidad($materiaMeta->CantidadEvaluaciones))
+            || (isset($validated['expected_max_teorico']) && (int) $validated['expected_max_teorico'] !== (int) ($materiaMeta->LimiteMaxTeorico ?? 30))
+            || (isset($validated['expected_max_practico']) && (int) $validated['expected_max_practico'] !== (int) ($materiaMeta->LimiteMaxPractico ?? 70))
+        ) {
+            return response()->json(['message' => 'Cambió la configuración de la materia. Descarta los cambios y recarga la tabla.'], 409);
+        }
+
         // Verificar EdicionCalificaciones del año asociado
         $edCalif = strtoupper(trim((string) ($materiaMeta->EdicionCalificaciones ?? '')));
         if ($edCalif !== 'HABILITADO') {
@@ -989,7 +1088,7 @@ class CalificacionesController extends Controller
         $modoEvaluacion = $this->getEvaluationMode($materiaMeta->EstadoHabilitacion ?? null);
         $enabled = $this->parseEnabledEvaluations($materiaMeta->EstadoHabilitacion ?? null, $evalCountMax);
 
-        if ($isAdminUser && is_array($validated['enabled_evals'] ?? null) && count($validated['enabled_evals']) === 4) {
+        if ($isAdminUser && $adminTempEnabled && is_array($validated['enabled_evals'] ?? null) && count($validated['enabled_evals']) === 4) {
             $enabled = [];
             $arr = $validated['enabled_evals'];
             for ($i = 0; $i < 4; $i++) {
@@ -1022,6 +1121,24 @@ class CalificacionesController extends Controller
 
         if ($allowed->count() !== $ids->count()) {
             return response()->json(['message' => 'Uno o más registros no son válidos para esta institución/materia'], 403);
+        }
+
+        if ($validated['reject_blocked_changes'] ?? false) {
+            foreach ($items as $payload) {
+                $row = $allowed->get((int) $payload['id']);
+                foreach ([1, 2, 3, 4] as $n) {
+                    if (($modoEvaluacion === 'NORMAL' || $modoEvaluacion === 'TODAS' || $adminTempEnabled) && in_array($n, $enabled, true)) continue;
+                    foreach (['Teorico', 'Practico'] as $prefix) {
+                        $key = $prefix . $n;
+                        if (!array_key_exists($key, $payload)) continue;
+                        $incoming = $payload[$key] === null ? null : (int) $payload[$key];
+                        $existing = $row->$key === null ? null : (int) $row->$key;
+                        if ($incoming !== $existing) {
+                            return response()->json(['message' => 'Cambió la habilitación de la materia. Recarga la tabla antes de editar sus notas.'], 409);
+                        }
+                    }
+                }
+            }
         }
 
         $avg = function (array $values) {

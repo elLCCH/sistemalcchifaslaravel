@@ -136,4 +136,62 @@ class CalificacionesEdicionTemporalTest extends TestCase
         $this->assertSame(35, $row->PromPractico);
         $this->assertNull($row->Promedio);
     }
+
+    public function test_estado_actual_prevalece_sin_desbloqueo_y_detecta_cambios_bloqueados(): void
+    {
+        DB::table('materias')->where('id', 1)->update(['EstadoHabilitacion' => 'PRIMERA EVALUACIÓN']);
+        $request = Request::create('/', 'POST', [
+            'materias_id' => 1,
+            'enabled_evals' => [true, true, true, true],
+            'reject_blocked_changes' => true,
+            'items' => [['id' => 1, 'Teorico1' => 20, 'Teorico3' => 25]],
+        ]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => null]);
+        $response = (new CalificacionesController())->bulkUpdateMateria($request);
+        $this->assertSame(409, $response->getStatusCode());
+        $this->assertNull(DB::table('calificaciones')->where('id', 1)->value('Teorico1'));
+        $this->assertSame(10, DB::table('calificaciones')->where('id', 1)->value('Teorico3'));
+    }
+
+    public function test_guardado_normal_respeta_estado_aunque_el_cliente_envie_otras_evaluaciones(): void
+    {
+        DB::table('materias')->where('id', 1)->update(['EstadoHabilitacion' => 'PRIMERA EVALUACIÓN']);
+        $request = Request::create('/', 'POST', [
+            'materias_id' => 1, 'enabled_evals' => [true, true, true, true],
+            'items' => [['id' => 1, 'Teorico1' => 20, 'Teorico3' => 25]],
+        ]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => null]);
+        $response = (new CalificacionesController())->bulkUpdateMateria($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(20, DB::table('calificaciones')->where('id', 1)->value('Teorico1'));
+        $this->assertSame(10, DB::table('calificaciones')->where('id', 1)->value('Teorico3'));
+    }
+
+    public function test_rechaza_guardado_si_cambio_la_configuracion_de_la_materia(): void
+    {
+        $request = Request::create('/', 'POST', [
+            'materias_id' => 1, 'expected_estado_habilitacion' => 'EVALUACION FINAL',
+            'expected_eval_count' => 3, 'expected_max_teorico' => 30, 'expected_max_practico' => 70,
+            'items' => [['id' => 1, 'PromTeorico' => 25]],
+        ]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => null]);
+        $response = (new CalificacionesController())->bulkUpdateMateria($request);
+        $this->assertSame(409, $response->getStatusCode());
+        $this->assertNull(DB::table('calificaciones')->where('id', 1)->value('PromTeorico'));
+    }
+
+    public function test_respeta_cantidad_de_evaluaciones_escrita_con_palabras(): void
+    {
+        DB::table('carreras')->where('id', 1)->update(['CantidadEvaluaciones' => 'DOS EVALUACIONES']);
+        $request = Request::create('/', 'POST', [
+            'materias_id' => 1, 'admin_temp_enabled' => true, 'enabled_evals' => [true, true, true, true],
+            'expected_eval_count' => 2,
+            'items' => [['id' => 1, 'Teorico2' => 22, 'Teorico3' => 25]],
+        ]);
+        $request->setUserResolver(fn () => (object) ['instituciones_id' => null]);
+        $response = (new CalificacionesController())->bulkUpdateMateria($request);
+        $this->assertSame(200, $response->getStatusCode());
+        $this->assertSame(22, DB::table('calificaciones')->where('id', 1)->value('Teorico2'));
+        $this->assertSame(10, DB::table('calificaciones')->where('id', 1)->value('Teorico3'));
+    }
 }
