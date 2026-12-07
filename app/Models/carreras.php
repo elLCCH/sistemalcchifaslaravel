@@ -23,6 +23,7 @@ class carreras extends Model
         'Capacitacion',
         'CarreraProfesional',
         'Modalidad',
+        'Regimen',
         'Duracion',
         'HorasTotales',
         'TituloOficial',

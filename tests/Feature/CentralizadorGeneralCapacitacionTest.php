@@ -32,6 +32,7 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
             $table->integer('id'); $table->integer('instituciones_id');
             $table->string('NombreCarrera'); $table->string('Capacitacion')->nullable();
             $table->string('Area')->nullable(); $table->string('Resolucion')->nullable();
+            $table->string('Regimen')->nullable();
         });
         Schema::create('plandeestudios', function (Blueprint $table) {
             $table->integer('id'); $table->integer('carreras_id'); $table->integer('anio_id');
@@ -57,8 +58,8 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
         DB::table('estudiantesifas')->insert(['id' => 1, 'Ap_Paterno' => 'Perez', 'Ap_Materno' => '', 'Nombre' => 'Ana', 'CI' => '123', 'Sexo' => 'F']);
         DB::table('infoestudiantesifas')->insert(['id' => 1, 'estudiantesifas_id' => 1, 'instituciones_id' => 1]);
         DB::table('carreras')->insert([
-            ['id' => 1, 'instituciones_id' => 1, 'NombreCarrera' => 'Primera', 'Capacitacion' => 'NO EXISTE REPROBADOS'],
-            ['id' => 2, 'instituciones_id' => 1, 'NombreCarrera' => 'Segunda', 'Capacitacion' => null],
+            ['id' => 1, 'instituciones_id' => 1, 'NombreCarrera' => 'Primera', 'Capacitacion' => 'NO EXISTE REPROBADOS', 'Regimen' => 'MODULAR'],
+            ['id' => 2, 'instituciones_id' => 1, 'NombreCarrera' => 'Segunda', 'Capacitacion' => null, 'Regimen' => 'ANUAL'],
         ]);
         foreach ([1, 2] as $id) {
             DB::table('plandeestudios')->insert(['id' => $id, 'carreras_id' => $id, 'anio_id' => 2026,
@@ -71,6 +72,7 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
         $request = Request::create('/', 'POST', ['Anio_id' => 2026, 'LvlCurso' => 'Primero', 'Paralelo' => 'A', 'instituciones_id' => 1]);
         $result = (new PublicHorariosController())->centralizadorGeneral($request)->getData(true);
         $this->assertSame(['NO EXISTE REPROBADOS', null], array_column($result['data'], 'Capacitacion'));
+        $this->assertSame(['MODULAR', 'ANUAL'], array_column($result['data'], 'Regimen'));
         $this->assertSame([50, 50], array_column($result['data'], 'Promedio'));
         $this->assertSame([1, 2], array_column($result['data'], 'Rango'));
 

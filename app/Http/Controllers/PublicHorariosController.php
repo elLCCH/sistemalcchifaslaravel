@@ -195,6 +195,7 @@ class PublicHorariosController extends Controller
                 'ca.Capacitacion',
                 'ca.Area',
                 'ca.Resolucion',
+                'ca.Regimen',
             ])
             ->where('pe.anio_id', '=', $anioId)
             ->where('pe.LvlCurso', '=', $lvlCurso)
