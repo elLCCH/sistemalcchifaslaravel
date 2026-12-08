@@ -21,6 +21,7 @@ class InstitucionesPermisosTest extends TestCase
         Schema::create('instituciones', function (Blueprint $table) {
             $table->increments('id');
             $table->string('Nombre')->nullable();
+            $table->string('Caracter', 50)->nullable();
             $table->string('Funciones')->nullable();
             $table->string('Caractisticas')->nullable();
             $table->json('LogoBoletin2026')->nullable();
@@ -109,5 +110,24 @@ class InstitucionesPermisosTest extends TestCase
         $this->withToken($token)->postJson('/api/instituciones', ['Nombre' => 'Nueva'])->assertOk();
         $this->withToken($token)->deleteJson('/api/instituciones/2')->assertOk();
         $this->assertDatabaseMissing('instituciones', ['id' => 2]);
+    }
+
+    public function test_gestiona_y_valida_el_caracter_de_la_institucion(): void
+    {
+        $token = $this->tokenAdministrativo('SECRETARIO(A)');
+        $this->withToken($token)->putJson('/api/instituciones/1', ['Caracter' => 'PRIVADO'])->assertOk();
+        $this->assertDatabaseHas('instituciones', ['id' => 1, 'Caracter' => 'PRIVADO']);
+        $this->getJson('/api/instituciones/1')->assertJsonPath('data.Caracter', 'PRIVADO');
+        $this->withToken($token)->putJson('/api/instituciones/1', ['Caracter' => str_repeat('A', 51)])
+            ->assertUnprocessable()->assertJsonValidationErrors('Caracter');
+        $this->assertDatabaseHas('instituciones', ['id' => 1, 'Caracter' => 'PRIVADO']);
+
+        $creador = Usuarioslcchs::create(['Tipo' => 'CREADOR']);
+        $tokenCreador = $creador->createToken('test', ['CREADOR'])->plainTextToken;
+        app('auth')->forgetGuards();
+        $this->withToken($tokenCreador)->postJson('/api/instituciones', [
+            'Nombre' => 'Nueva', 'Caracter' => 'FISCAL',
+        ])->assertOk();
+        $this->assertDatabaseHas('instituciones', ['Nombre' => 'Nueva', 'Caracter' => 'FISCAL']);
     }
 }

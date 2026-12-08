@@ -45,6 +45,7 @@ CREATE TABLE `instituciones` (
     AnioIncorporacion VARCHAR(20) NULL,
     NIT VARCHAR(30) NULL,
     Nombre VARCHAR(100) NULL,
+    Caracter VARCHAR(50) NULL,
     Logo TEXT NULL,
     LogoBoletin2026 JSON NULL,
     LogoCentralizador2026 JSON NULL,

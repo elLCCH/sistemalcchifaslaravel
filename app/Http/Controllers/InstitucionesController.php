@@ -14,6 +14,7 @@ class InstitucionesController extends Controller
     private function datosInstitucion(Request $request): array
     {
         $validated = $request->validate([
+            'Caracter' => ['sometimes', 'nullable', 'string', 'max:50'],
             'LogoBoletin2026' => ['sometimes', 'nullable', 'array:ancho,alto,x,y'],
             'LogoCentralizador2026' => ['sometimes', 'nullable', 'array:ancho,alto,x,y'],
             'LogoBoletin2026.*' => ['nullable', 'numeric', 'between:-10000,10000'],

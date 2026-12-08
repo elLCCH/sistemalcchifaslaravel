@@ -14,6 +14,7 @@ class Instituciones extends Model
         'AnioIncorporacion',
         'NIT',
         'Nombre',
+        'Caracter',
         'Logo',
         'LogoBoletin2026',
         'LogoCentralizador2026',
