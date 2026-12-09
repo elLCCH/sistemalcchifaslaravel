@@ -1996,6 +1996,9 @@ class InfoestudiantesifasController extends Controller
     public function bulkUpdateDocente(Request $request)
     {
         $user = $request->user();
+        if (empty($user?->instituciones_id) && !($user instanceof \App\Models\Usuarioslcchs)) {
+            return response()->json(['message' => 'El usuario no tiene una institución asignada.'], 403);
+        }
 
         $validated = $request->validate([
             'ids' => ['required', 'array', 'min:1'],
@@ -2008,6 +2011,10 @@ class InfoestudiantesifasController extends Controller
         $institucionId = $this->getInstitucionIdFromRequest($request, $user);
         if ($institucionId <= 0) {
             return response()->json(['message' => 'instituciones_id es requerido'], 422);
+        }
+
+        if (!empty($validated['instituciones_id']) && (int) $validated['instituciones_id'] !== $institucionId) {
+            return response()->json(['message' => 'No tiene acceso a la institución indicada.'], 403);
         }
 
         $docenteId = (int) $validated['docente_id'];
@@ -2026,10 +2033,10 @@ class InfoestudiantesifasController extends Controller
         $field = (string) $validated['field'];
         $ids = array_values(array_unique(array_map('intval', $validated['ids'] ?? [])));
 
-        $affected = Infoestudiantesifas::query()
-            ->where('instituciones_id', $institucionId)
-            ->whereIn('id', $ids)
-            ->update([$field => $docenteId]);
+        $affected = $this->actualizarInscripcionesGrupales($ids, $institucionId, $field, $docenteId);
+        if ($affected === null) {
+            return response()->json(['message' => 'Hay inscripciones inexistentes o de otra institución. No se realizaron cambios.'], 422);
+        }
 
         return response()->json([
             'success' => true,
@@ -2038,6 +2045,49 @@ class InfoestudiantesifasController extends Controller
             'docente_id' => $docenteId,
             'instituciones_id' => $institucionId,
         ]);
+    }
+
+    public function bulkUpdateInstrumento(Request $request)
+    {
+        $user = $request->user();
+        if (empty($user?->instituciones_id) && !($user instanceof \App\Models\Usuarioslcchs)) {
+            return response()->json(['message' => 'El usuario no tiene una institución asignada.'], 403);
+        }
+
+        $validated = $request->validate([
+            'ids' => ['required', 'array', 'min:1'],
+            'ids.*' => ['required', 'integer', 'min:1'],
+            'field' => ['required', 'in:InstrumentoMusical,InstrumentoMusicalSecundario'],
+            'value' => ['present', 'nullable', 'string', 'max:100'],
+            'instituciones_id' => ['required', 'integer', 'min:1'],
+        ]);
+
+        $institucionId = $this->getInstitucionIdFromRequest($request, $user);
+        if ($institucionId !== (int) $validated['instituciones_id']) {
+            return response()->json(['message' => 'No tiene acceso a la institución indicada.'], 403);
+        }
+
+        $ids = array_values(array_unique(array_map('intval', $validated['ids'])));
+        $affected = $this->actualizarInscripcionesGrupales($ids, $institucionId, $validated['field'], $validated['value'] ?? '');
+        if ($affected === null) {
+            return response()->json(['message' => 'Hay inscripciones inexistentes o de otra institución. No se realizaron cambios.'], 422);
+        }
+
+        return response()->json(['success' => true, 'affected' => $affected]);
+    }
+
+    private function actualizarInscripcionesGrupales(array $ids, int $institucionId, string $field, $value): ?int
+    {
+        return DB::transaction(function () use ($ids, $institucionId, $field, $value) {
+            $query = Infoestudiantesifas::query()
+                ->where('instituciones_id', $institucionId)
+                ->whereIn('id', $ids);
+            if ((clone $query)->lockForUpdate()->get(['id'])->count() !== count($ids)) {
+                return null;
+            }
+
+            return $query->update([$field => $value]);
+        });
     }
     
     public function destroy($id)

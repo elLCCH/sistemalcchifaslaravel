@@ -327,6 +327,7 @@ Route::middleware(['auth:sanctum', AuditMiddleware::class, UpdateTokenExpiration
 
     // Importante: rutas “especiales” antes que /{id} para evitar colisiones
     Route::put('/infoestudiantesifas/bulk-docente', [InfoestudiantesifasController::class, 'bulkUpdateDocente'])->middleware([CheckAbilities::class . ':CREADOR,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A),INSCRIPCIÓN_GESTIÓN_ACADÉMICA,']);
+    Route::put('/infoestudiantesifas/bulk-instrumento', [InfoestudiantesifasController::class, 'bulkUpdateInstrumento'])->middleware([CheckAbilities::class . ':CREADOR,RECTOR(A),DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ADMINISTRADOR(A),INSCRIPCIÓN_GESTIÓN_ACADÉMICA']);
 
     // Acciones grupales: asignación automática por historial + rollback
     Route::post('/infoestudiantesifas/acciones-grupales/asignar-materias', [InfoestudiantesifasController::class, 'accionesGrupalesAsignarMaterias'])->middleware([CheckAbilities::class . ':CREADOR,DIRECTOR(A)_ACADÉMICO(A),SECRETARIO(A),ASIGNADOR_DE_MATERIAS_ESTUDIANTES']);
