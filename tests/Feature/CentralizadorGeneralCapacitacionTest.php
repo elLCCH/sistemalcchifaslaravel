@@ -158,6 +158,8 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
         $result = (new PublicHorariosController())->centralizadorGeneral($request)->getData(true);
         $firmas = $result['meta']['firmas_docentes'];
         $porModo = fn ($modo) => array_values(array_filter($firmas, fn ($firma) => $firma['ModoMateria'] === $modo));
+        $this->assertSame('Especialidad Piano', $porModo('MODO INSTRUMENTOS DE ESPECIALIDAD')[0]['NombresDocente']);
+        $this->assertSame('Docente', $porModo('MODO INSTRUMENTOS DE ESPECIALIDAD')[0]['ApellidosDocente']);
         $this->assertEqualsCanonicalizing(
             ['Especialidad Piano Docente', 'Especialidad Violin Docente', 'Otro Piano Docente'],
             array_column($porModo('MODO INSTRUMENTOS DE ESPECIALIDAD'), 'Docente')
@@ -179,5 +181,7 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
         $result = (new PublicHorariosController())->centralizadorGeneral($request)->getData(true);
         $firmasComunes = array_filter($result['meta']['firmas_docentes'], fn ($firma) => $firma['NombreMateria'] === 'Materia 1');
         $this->assertEqualsCanonicalizing(['M1', 'M2'], array_column($firmasComunes, 'SiglaMateria'));
+        $this->assertSame(['Especialidad Piano', 'Especialidad Piano'], array_column($firmasComunes, 'NombresDocente'));
+        $this->assertSame(['Docente', 'Docente'], array_column($firmasComunes, 'ApellidosDocente'));
     }
 }

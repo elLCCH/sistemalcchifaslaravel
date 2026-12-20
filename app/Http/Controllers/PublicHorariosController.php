@@ -232,6 +232,8 @@ class PublicHorariosController extends Controller
                 'pe.TipoMateria',
                 'pe.ModoMateria',
                 'pe.Rango',
+                'pd.Nombres as NombresDocente',
+                'pd.Apellidos as ApellidosDocente',
                 DB::raw("TRIM(CONCAT(COALESCE(pd.Nombres, ''), ' ', COALESCE(pd.Apellidos, ''))) as Docente"),
             ])
             ->where('pe.anio_id', '=', $anioId)
@@ -299,6 +301,8 @@ class PublicHorariosController extends Controller
                 'ie.InstrumentoMusical as Especialidad',
                 'ie.InstrumentoMusicalSecundario as InstrumentoSecundario',
                 'pe.Rango',
+                'pd.Nombres as NombresDocente',
+                'pd.Apellidos as ApellidosDocente',
                 DB::raw("TRIM(CONCAT(COALESCE(pd.Nombres, ''), ' ', COALESCE(pd.Apellidos, ''))) as Docente"),
             ])
             ->where('pe.anio_id', '=', $anioId)
