@@ -32,7 +32,7 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
             $table->integer('id'); $table->integer('instituciones_id');
             $table->string('NombreCarrera'); $table->string('Capacitacion')->nullable();
             $table->string('Area')->nullable(); $table->string('Resolucion')->nullable();
-            $table->string('Regimen')->nullable();
+            $table->string('Regimen')->nullable(); $table->string('Nivel')->nullable();
         });
         Schema::create('plandeestudios', function (Blueprint $table) {
             $table->integer('id'); $table->integer('carreras_id'); $table->integer('anio_id');
@@ -183,5 +183,26 @@ class CentralizadorGeneralCapacitacionTest extends TestCase
         $this->assertEqualsCanonicalizing(['M1', 'M2'], array_column($firmasComunes, 'SiglaMateria'));
         $this->assertSame(['Especialidad Piano', 'Especialidad Piano'], array_column($firmasComunes, 'NombresDocente'));
         $this->assertSame(['Docente', 'Docente'], array_column($firmasComunes, 'ApellidosDocente'));
+
+        DB::table('carreras')->where('id', 1)->update(['Resolucion' => ' R1 ', 'Nivel' => 'CAPACITACIÓN']);
+        DB::table('carreras')->where('id', 2)->update(['Resolucion' => 'R2', 'Nivel' => 'TÉCNICO SUPERIOR']);
+        $filtrada = Request::create('/', 'POST', [
+            'Anio_id' => 2026, 'LvlCurso' => 'Primero', 'Paralelo' => 'A', 'instituciones_id' => 1,
+            'resolucion' => 'R2',
+        ]);
+        $resultR2 = (new PublicHorariosController())->centralizadorGeneral($filtrada)->getData(true);
+        $this->assertSame(['M2'], array_column($resultR2['data'], 'SiglaMateria'));
+        $this->assertSame(['TÉCNICO SUPERIOR'], array_column($resultR2['data'], 'NivelCarrera'));
+        $this->assertSame(['M2'], array_column($resultR2['meta']['firmas_docentes'], 'SiglaMateria'));
+
+        $filtrada->merge(['resolucion' => 'R1']);
+        $resultR1 = (new PublicHorariosController())->centralizadorGeneral($filtrada)->getData(true);
+        $this->assertNotContains('M2', array_column($resultR1['data'], 'SiglaMateria'));
+        $this->assertNotContains('M2', array_column($resultR1['meta']['firmas_docentes'], 'SiglaMateria'));
+        $this->assertContains('M3', array_column($resultR1['meta']['firmas_docentes'], 'SiglaMateria'));
+
+        $resultSinFiltro = (new PublicHorariosController())->centralizadorGeneral($request)->getData(true);
+        $this->assertContains('M1', array_column($resultSinFiltro['data'], 'SiglaMateria'));
+        $this->assertContains('M2', array_column($resultSinFiltro['data'], 'SiglaMateria'));
     }
 }

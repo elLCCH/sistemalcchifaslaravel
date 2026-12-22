@@ -139,7 +139,7 @@ InstrumentoMusical: NORMAL [PIANO,...]
 IntrumentoMusicalSecundario: [PIANO,...]
 FotoPago: NORMAL
 
-- la tabla 'calificaciones': se usa para asignar materias a los estudiantes, como tambien poner sus calificaciones ya sea directamente o usando el registro de calificaciones (tablas: evaluaciones_materia, rubros_evaluacion, notas_rubro)
+- la tabla 'calificaciones': se usa para asignar materias a los estudiantes y poner sus calificaciones directamente. El registro de calificaciones conserva sus notas por separado y no actualiza esta tabla.
 infoestudiantesifas_id: PARA SABER QUE ESTUDIANTE
 materias_id: PARA SABER QUE MATERIA
 Teorico1: EVALUACIÓN TEÓRICA DE LA PRIMERA EVALUACIÓN
@@ -167,6 +167,14 @@ materias_id: PARA SABER QUE MATERIA
 - la tabla 'inicios': se usa para personalizar la pagina principal del sistema web, ya sea banners, precios etc, depende de su categoria, todo es NORMAL
 
 - las tablas 'evaluaciones_materia', 'rubros_evaluacion' y 'notas_rubro' son parte del sistema de registro de calificaciones, aca todo es NORMAL excepto estos:
+Los resultados Teo, Prac y Sum del registro se calculan a partir de las notas de sus rubros y el modo de evaluación; no se guardan en la tabla calificaciones.
+Los promedios anuales opcionales se calculan exclusivamente con los resultados virtuales de las evaluaciones del registro: se suman por separado Teo y Prac, se dividen entre CantidadEvaluaciones (los valores vacíos son cero), se redondean y se suman. No se guardan en calificaciones.
+El orden de los rubros se guarda por evaluación y tipo; los marcados como fijos quedan al final de su grupo. La asistencia también puede ordenarse.
+En los modos manuales 4 y 5, ponderacion es el aporte máximo de cada rubro a Teo o Prac. Las ponderaciones iniciales se reparten entre los rubros existentes; se avisa si no completan o superan el límite. La asistencia comienza con 10 puntos y puede modificarse o eliminarse en estos modos.
+rubros_evaluacion.clase distingue las columnas NOTA de las TEXTO. Las columnas TEXTO pertenecen a una evaluación y un grupo, se pueden ordenar y fijar, y no participan en los cálculos ni en las ponderaciones.
+notas_rubro.valor_texto guarda hasta 5000 caracteres por estudiante, incluyendo números como texto; las columnas NOTA usan exclusivamente nota.
+Para una base ya creada, aplicar una sola vez database/sql/ALTER_registrocalificaciones_ponderacion.sql antes de usar estos cambios.
+Aplicar también una sola vez database/sql/ALTER_registrocalificaciones_columnas_texto.sql para las columnas informativas. En bases nuevas estas columnas ya están en el SQL de creación.
 limite_teorico y limite_practico seguramente no se usará porque esos parametros se recogera de tabla carreras
 
 ESTOS 2 SON PARTE DE LA VINCULACION DE CAMARA DEL CELULAR CON EL SISTEMA WEB

@@ -415,11 +415,11 @@ DROP TABLE IF EXISTS `evaluaciones_materia`;
 CREATE TABLE evaluaciones_materia (
   id INT AUTO_INCREMENT PRIMARY KEY,
   materias_id INT NOT NULL,
-  numero_eval TINYINT NOT NULL,          -- 1..4 (mapea a Teorico1/Practico1, etc.)
+  numero_eval TINYINT NOT NULL,          -- 1..4 (evaluación independiente)
   nombre VARCHAR(120) NULL,              -- Ej: "Primera evaluación"
   limite_teorico INT NOT NULL DEFAULT 30,
   limite_practico INT NOT NULL DEFAULT 70,
-    modo_eval TINYINT NOT NULL DEFAULT 3,  -- 1=Prom 100->(Teo20 + Asist10)/Prac70 | 2=Prom 30/70 | 3=Sumatoria
+    modo_eval TINYINT NOT NULL DEFAULT 3,  -- 1 y 2=promedios con asistencia fija | 3=sumatoria | 4 y 5=ponderación manual
   habilitada TINYINT(1) NOT NULL DEFAULT 1,
 
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
@@ -440,10 +440,13 @@ CREATE TABLE rubros_evaluacion (
   id INT AUTO_INCREMENT PRIMARY KEY,
   evaluacion_id INT NOT NULL,
   tipo ENUM('TEO','PRA') NOT NULL,        -- Teórico o Práctico
+  clase ENUM('NOTA','TEXTO') NOT NULL DEFAULT 'NOTA', -- TEXTO no participa en los cálculos
   nombre VARCHAR(150) NOT NULL,           -- Ej: "Tarea exposición"
   max_puntos INT NOT NULL,                -- Ej: 10 (se valida contra limites al sumar)
   orden INT NOT NULL DEFAULT 1,
-    es_asistencia TINYINT(1) NOT NULL DEFAULT 0, -- 1 si es el rubro fijo de asistencia (siempre último en TEO)
+    es_asistencia TINYINT(1) NOT NULL DEFAULT 0, -- 1 si es el rubro de asistencia
+    ponderacion DECIMAL(6,2) NULL,         -- aporte máximo en los modos de ponderación manual
+    fijo_final TINYINT(1) NOT NULL DEFAULT 0, -- 1 si se coloca al final de su grupo
   habilitado TINYINT(1) NOT NULL DEFAULT 1,
 
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,
@@ -465,6 +468,7 @@ CREATE TABLE notas_rubro (
   rubro_id INT NOT NULL,
   infoestudiantesifas_id INT NOT NULL,
     nota INT NULL,                          -- TODO ES ENTERO (decimales se redondean en frontend/backend)
+    valor_texto TEXT NULL,                  -- texto o números informativos, sin cálculo
   observacion VARCHAR(250) NULL,
 
   created_at DATETIME NULL DEFAULT CURRENT_TIMESTAMP,

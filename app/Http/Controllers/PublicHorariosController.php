@@ -160,6 +160,7 @@ class PublicHorariosController extends Controller
         $lvlCurso = trim((string) ($request->input('LvlCurso') ?? $request->input('lvl_curso') ?? $request->input('lvlCurso') ?? ''));
         $paralelo = trim((string) ($request->input('Paralelo') ?? $request->input('paralelo') ?? ''));
         $institucionId = $request->input('instituciones_id') ?? $request->input('Instituciones_id') ?? $request->input('institucion_id');
+        $resolucion = trim((string) $request->input('resolucion', ''));
 
         if (!$anioId || $lvlCurso === '' || $paralelo === '') {
             return response()->json([
@@ -195,6 +196,7 @@ class PublicHorariosController extends Controller
                 'ca.Capacitacion',
                 'ca.Area',
                 'ca.Resolucion',
+                'ca.Nivel as NivelCarrera',
                 'ca.Regimen',
             ])
             ->where('pe.anio_id', '=', $anioId)
@@ -214,6 +216,9 @@ class PublicHorariosController extends Controller
                 $sub->where('ie.instituciones_id', '=', $institucionId)
                     ->orWhere('ca.instituciones_id', '=', $institucionId);
             });
+        }
+        if ($resolucion !== '') {
+            $query->whereRaw("TRIM(COALESCE(ca.Resolucion, '')) = ?", [$resolucion]);
         }
 
         $rows = $query->get()->map(function ($row) {
@@ -256,6 +261,9 @@ class PublicHorariosController extends Controller
 
         if ($institucionId) {
             $firmasDocentesQuery->where('ca.instituciones_id', '=', $institucionId);
+        }
+        if ($resolucion !== '') {
+            $firmasDocentesQuery->whereRaw("TRIM(COALESCE(ca.Resolucion, '')) = ?", [$resolucion]);
         }
 
         $firmasDocentes = $firmasDocentesQuery->get()
@@ -326,6 +334,9 @@ class PublicHorariosController extends Controller
                 $subquery->where('ie.instituciones_id', '=', $institucionId)
                     ->orWhere('ca.instituciones_id', '=', $institucionId);
             });
+        }
+        if ($resolucion !== '') {
+            $firmasDocentesInscripcionQuery->whereRaw("TRIM(COALESCE(ca.Resolucion, '')) = ?", [$resolucion]);
         }
 
         $firmasDocentes = $firmasDocentes

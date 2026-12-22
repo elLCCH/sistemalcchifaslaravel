@@ -101,14 +101,24 @@ class RegistroCalificacionesController extends Controller
 
     private function ensureAsistenciaRubro(int $evaluacionId): void
     {
-        $exists = DB::table('rubros_evaluacion')
+        $asistencia = DB::table('rubros_evaluacion')
             ->where('evaluacion_id', $evaluacionId)
             ->where('tipo', 'TEO')
             ->where('es_asistencia', 1)
-            ->where('habilitado', 1)
-            ->exists();
+            ->orderByDesc('habilitado')
+            ->first();
 
-        if ($exists) return;
+        if ($asistencia) {
+            $modo = (int) DB::table('evaluaciones_materia')->where('id', $evaluacionId)->value('modo_eval');
+            if (!(int) $asistencia->habilitado && $modo <= 3) {
+                DB::table('rubros_evaluacion')->where('id', $asistencia->id)->update([
+                    'habilitado' => 1,
+                    'max_puntos' => 10,
+                    'updated_at' => now(),
+                ]);
+            }
+            return;
+        }
 
         DB::table('rubros_evaluacion')->insert([
             'evaluacion_id' => $evaluacionId,
@@ -117,6 +127,8 @@ class RegistroCalificacionesController extends Controller
             'max_puntos' => 10,
             'orden' => 9999,
             'es_asistencia' => 1,
+            'ponderacion' => 10,
+            'fijo_final' => 1,
             'habilitado' => 1,
             'created_at' => now(),
             'updated_at' => now(),
@@ -177,8 +189,8 @@ class RegistroCalificacionesController extends Controller
         $rubros = DB::table('rubros_evaluacion')
             ->where('evaluacion_id', $eval->id)
             ->where('habilitado', 1)
-            ->orderBy('tipo')
-            ->orderByRaw("CASE WHEN tipo='TEO' THEN es_asistencia ELSE 0 END ASC")
+            ->orderByRaw("CASE WHEN tipo='TEO' THEN 0 ELSE 1 END")
+            ->orderBy('fijo_final')
             ->orderBy('orden')
             ->orderBy('id')
             ->get();
@@ -194,7 +206,9 @@ class RegistroCalificacionesController extends Controller
             ->where('carreras.instituciones_id', $institucionId)
             ->where('infoestudiantesifas.instituciones_id', $institucionId)
             ->select([
-                'calificaciones.*',
+                'calificaciones.id',
+                'calificaciones.infoestudiantesifas_id',
+                'calificaciones.materias_id',
                 'estudiantesifas.Ap_Paterno',
                 'estudiantesifas.Ap_Materno',
                 'estudiantesifas.Nombre as Nombres',
@@ -228,11 +242,11 @@ class RegistroCalificacionesController extends Controller
             $notas = DB::table('notas_rubro')
                 ->whereIn('infoestudiantesifas_id', $infoIds)
                 ->whereIn('rubro_id', $rubroIds)
-                ->select(['rubro_id', 'infoestudiantesifas_id', 'nota'])
+                ->select(['rubro_id', 'infoestudiantesifas_id', 'nota', 'valor_texto'])
                 ->get();
         }
 
-        return response()->json([
+        $resultado = [
             'materia' => $materia,
             'evaluacion' => $eval,
             'rubros' => $rubros,
@@ -246,7 +260,37 @@ class RegistroCalificacionesController extends Controller
                 'from' => $paginator->firstItem(),
                 'to' => $paginator->lastItem(),
             ],
-        ]);
+        ];
+
+        if ($request->boolean('anuales')) {
+            $evaluaciones = DB::table('evaluaciones_materia')
+                ->where('materias_id', $materiaId)
+                ->whereBetween('numero_eval', [1, $avgEvalCountFromMateria])
+                ->where('numero_eval', '<>', $numeroEval)
+                ->orderBy('numero_eval')
+                ->get();
+            $rubrosAnuales = DB::table('rubros_evaluacion')
+                ->whereIn('evaluacion_id', $evaluaciones->pluck('id'))
+                ->where('habilitado', 1)
+                ->where('clase', 'NOTA')
+                ->get();
+            $notasAnuales = DB::table('notas_rubro')
+                ->whereIn('infoestudiantesifas_id', $infoIds)
+                ->whereIn('rubro_id', $rubrosAnuales->pluck('id'))
+                ->select(['rubro_id', 'infoestudiantesifas_id', 'nota'])
+                ->get()
+                ->groupBy('rubro_id');
+            $resultado['otras_evaluaciones'] = $evaluaciones->map(function ($evaluacion) use ($rubrosAnuales, $notasAnuales) {
+                $rubros = $rubrosAnuales->where('evaluacion_id', $evaluacion->id)->values();
+                return [
+                    'evaluacion' => $evaluacion,
+                    'rubros' => $rubros,
+                    'notas' => $rubros->flatMap(fn ($rubro) => $notasAnuales->get($rubro->id, collect()))->values(),
+                ];
+            })->values();
+        }
+
+        return response()->json($resultado);
     }
 
     public function storeRubro(Request $request)
@@ -260,9 +304,12 @@ class RegistroCalificacionesController extends Controller
             'materias_id' => ['required', 'integer'],
             'numero_eval' => ['required', 'integer', 'min:1', 'max:4'],
             'tipo' => ['required', 'in:TEO,PRA'],
+            'clase' => ['nullable', 'in:NOTA,TEXTO'],
             'nombre' => ['required', 'string', 'max:150'],
             'max_puntos' => ['required', 'integer', 'min:1', 'max:1000'],
             'orden' => ['nullable', 'integer', 'min:1', 'max:9999'],
+            'ponderacion' => ['nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+            'fijo_final' => ['nullable', 'boolean'],
         ]);
 
         $materiaId = (int) $validated['materias_id'];
@@ -274,22 +321,31 @@ class RegistroCalificacionesController extends Controller
 
         $modo = (int) ($eval->modo_eval ?? 3);
         $tipo = $validated['tipo'];
+        $clase = $validated['clase'] ?? 'NOTA';
 
         // En modos 1/2 se fuerza max_puntos
         $max = (int) $validated['max_puntos'];
-        if ($modo === 1) {
+        if ($clase === 'TEXTO') {
+            $max = 1;
+        } elseif ($modo === 1 || $modo === 4) {
             $max = 100;
-        } elseif ($modo === 2) {
+        } elseif ($modo === 2 || $modo === 5) {
             $max = $tipo === 'TEO' ? 30 : 70;
+        }
+        if ($clase === 'NOTA' && $modo >= 4 && !isset($validated['ponderacion'])) {
+            return response()->json(['message' => 'Indica la ponderación del rubro'], 422);
         }
 
         $id = DB::table('rubros_evaluacion')->insertGetId([
             'evaluacion_id' => $eval->id,
             'tipo' => $tipo,
+            'clase' => $clase,
             'nombre' => $validated['nombre'],
             'max_puntos' => $max,
             'orden' => (int) ($validated['orden'] ?? 1),
             'es_asistencia' => 0,
+            'ponderacion' => $clase === 'NOTA' ? ($validated['ponderacion'] ?? null) : null,
+            'fijo_final' => $validated['fijo_final'] ?? false,
             'habilitado' => 1,
             'created_at' => now(),
             'updated_at' => now(),
@@ -310,6 +366,8 @@ class RegistroCalificacionesController extends Controller
             'nombre' => ['required', 'string', 'max:150'],
             'max_puntos' => ['required', 'integer', 'min:1', 'max:1000'],
             'orden' => ['required', 'integer', 'min:1', 'max:9999'],
+            'ponderacion' => ['nullable', 'numeric', 'min:0', 'max:100', 'decimal:0,2'],
+            'fijo_final' => ['nullable', 'boolean'],
         ]);
 
         // si es asistencia, mantener tipo=TEO y max=10 y orden al final
@@ -321,15 +379,19 @@ class RegistroCalificacionesController extends Controller
         $tipo = $validated['tipo'];
         $max = (int) $validated['max_puntos'];
         $orden = (int) $validated['orden'];
+        if ($rubro->clase === 'NOTA' && $modo >= 4 && !isset($validated['ponderacion'])) {
+            return response()->json(['message' => 'Indica la ponderación del rubro'], 422);
+        }
 
-        if ($isAsistencia) {
+        if ($rubro->clase === 'TEXTO') {
+            $max = 1;
+        } elseif ($isAsistencia) {
             $tipo = 'TEO';
             $max = 10;
-            $orden = 9999;
         } else {
-            if ($modo === 1) {
+            if ($modo === 1 || $modo === 4) {
                 $max = 100;
-            } elseif ($modo === 2) {
+            } elseif ($modo === 2 || $modo === 5) {
                 $max = $tipo === 'TEO' ? 30 : 70;
             }
         }
@@ -341,6 +403,8 @@ class RegistroCalificacionesController extends Controller
                 'nombre' => $validated['nombre'],
                 'max_puntos' => $max,
                 'orden' => $orden,
+                'ponderacion' => $rubro->clase === 'NOTA' ? ($validated['ponderacion'] ?? $rubro->ponderacion) : null,
+                'fijo_final' => $validated['fijo_final'] ?? $rubro->fijo_final,
                 'updated_at' => now(),
             ]);
 
@@ -349,11 +413,67 @@ class RegistroCalificacionesController extends Controller
         ]);
     }
 
+    public function reordenarRubros(Request $request)
+    {
+        $validated = $request->validate([
+            'materias_id' => ['required', 'integer'],
+            'numero_eval' => ['required', 'integer', 'min:1', 'max:4'],
+            'tipo' => ['required', 'in:TEO,PRA'],
+            'rubros' => ['required', 'array', 'min:1', 'max:9999'],
+            'rubros.*' => ['required', 'integer', 'distinct'],
+        ]);
+
+        $this->ensureMateriaInInstitucion($request, (int) $validated['materias_id']);
+        $eval = DB::table('evaluaciones_materia')
+            ->where('materias_id', $validated['materias_id'])
+            ->where('numero_eval', $validated['numero_eval'])
+            ->first();
+        if (!$eval) {
+            return response()->json(['message' => 'No existe la evaluación'], 404);
+        }
+
+        return DB::transaction(function () use ($validated, $eval) {
+            $actuales = DB::table('rubros_evaluacion')
+                ->where('evaluacion_id', $eval->id)
+                ->where('tipo', $validated['tipo'])
+                ->where('habilitado', 1)
+                ->lockForUpdate()
+                ->get(['id', 'fijo_final']);
+            $idsActuales = $actuales->pluck('id')
+                ->map(fn ($id) => (int) $id)
+                ->sort()->values()->all();
+            $ids = array_map('intval', $validated['rubros']);
+            $ordenados = $ids;
+            sort($ordenados);
+            if ($idsActuales !== $ordenados) {
+                return response()->json(['message' => 'Los rubros cambiaron. Recarga el registro antes de reordenar.'], 409);
+            }
+            $fijos = $actuales->pluck('fijo_final', 'id');
+            $enFijos = false;
+            foreach ($ids as $id) {
+                if ($fijos[$id]) $enFijos = true;
+                elseif ($enFijos) return response()->json(['message' => 'Los rubros fijados deben permanecer al final'], 422);
+            }
+
+            $ordenNormal = 0;
+            $ordenFijo = 599;
+            foreach ($ids as $id) {
+                DB::table('rubros_evaluacion')->where('id', $id)->update([
+                    'orden' => $fijos[$id] ? ++$ordenFijo : ++$ordenNormal,
+                    'updated_at' => now(),
+                ]);
+            }
+
+            return response()->json(['ok' => true]);
+        });
+    }
+
     public function deleteRubro(Request $request, int $rubroId)
     {
         $rubro = $this->ensureRubroInInstitucion($request, $rubroId);
 
-        if ((int) ($rubro->es_asistencia ?? 0) === 1) {
+        $modo = (int) DB::table('evaluaciones_materia')->where('id', $rubro->evaluacion_id)->value('modo_eval');
+        if ((int) ($rubro->es_asistencia ?? 0) === 1 && $modo <= 3) {
             return response()->json(['message' => 'No se puede eliminar el rubro de asistencia'], 422);
         }
 
@@ -377,7 +497,7 @@ class RegistroCalificacionesController extends Controller
         $validated = $request->validate([
             'materias_id' => ['required', 'integer'],
             'numero_eval' => ['required', 'integer', 'min:1', 'max:4'],
-            'modo_eval' => ['required', 'integer', 'min:1', 'max:3'],
+            'modo_eval' => ['required', 'integer', 'min:1', 'max:5'],
         ]);
 
         $materiaId = (int) $validated['materias_id'];
@@ -388,48 +508,74 @@ class RegistroCalificacionesController extends Controller
 
         $modo = (int) $validated['modo_eval'];
 
-        DB::table('evaluaciones_materia')
-            ->where('id', $eval->id)
-            ->update([
-                'modo_eval' => $modo,
-                'updated_at' => now(),
-            ]);
-
-        // Ajustar max_puntos automáticamente en modos 1/2
-        if ($modo === 1) {
-            DB::table('rubros_evaluacion')
-                ->where('evaluacion_id', $eval->id)
-                ->where('habilitado', 1)
-                ->where('es_asistencia', 0)
+        DB::transaction(function () use ($eval, $modo) {
+            DB::table('evaluaciones_materia')
+                ->where('id', $eval->id)
                 ->update([
-                    'max_puntos' => 100,
-                    'updated_at' => now(),
-                ]);
-        } elseif ($modo === 2) {
-            DB::table('rubros_evaluacion')
-                ->where('evaluacion_id', $eval->id)
-                ->where('habilitado', 1)
-                ->where('es_asistencia', 0)
-                ->where('tipo', 'TEO')
-                ->update([
-                    'max_puntos' => 30,
+                    'modo_eval' => $modo,
                     'updated_at' => now(),
                 ]);
 
-            DB::table('rubros_evaluacion')
-                ->where('evaluacion_id', $eval->id)
-                ->where('habilitado', 1)
-                ->where('es_asistencia', 0)
-                ->where('tipo', 'PRA')
-                ->update([
-                    'max_puntos' => 70,
-                    'updated_at' => now(),
-                ]);
-        }
+            if ($modo === 1 || $modo === 4) {
+                DB::table('rubros_evaluacion')
+                    ->where('evaluacion_id', $eval->id)
+                    ->where('habilitado', 1)
+                    ->where('es_asistencia', 0)
+                    ->where('clase', 'NOTA')
+                    ->update(['max_puntos' => 100, 'updated_at' => now()]);
+            } elseif ($modo === 2 || $modo === 5) {
+                DB::table('rubros_evaluacion')
+                    ->where('evaluacion_id', $eval->id)
+                    ->where('habilitado', 1)
+                    ->where('es_asistencia', 0)
+                    ->where('clase', 'NOTA')
+                    ->where('tipo', 'TEO')
+                    ->update(['max_puntos' => 30, 'updated_at' => now()]);
+
+                DB::table('rubros_evaluacion')
+                    ->where('evaluacion_id', $eval->id)
+                    ->where('habilitado', 1)
+                    ->where('es_asistencia', 0)
+                    ->where('clase', 'NOTA')
+                    ->where('tipo', 'PRA')
+                    ->update(['max_puntos' => 70, 'updated_at' => now()]);
+            }
+
+            $this->ensureAsistenciaRubro($eval->id);
+            if ($modo >= 4) {
+                DB::table('rubros_evaluacion')
+                    ->where('evaluacion_id', $eval->id)->where('es_asistencia', 1)
+                    ->where('habilitado', 1)->whereNull('ponderacion')
+                    ->update(['ponderacion' => 10, 'updated_at' => now()]);
+                $this->inicializarPonderaciones($eval->id, $eval);
+            }
+        });
 
         return response()->json([
             'evaluacion' => DB::table('evaluaciones_materia')->where('id', $eval->id)->first(),
         ]);
+    }
+
+    private function inicializarPonderaciones(int $evaluacionId, object $eval): void
+    {
+        foreach (['TEO' => (int) $eval->limite_teorico, 'PRA' => (int) $eval->limite_practico] as $tipo => $limite) {
+            $rubros = DB::table('rubros_evaluacion')
+                ->where('evaluacion_id', $evaluacionId)->where('tipo', $tipo)->where('habilitado', 1)->where('clase', 'NOTA')
+                ->orderBy('orden')->orderBy('id')->get();
+            $sinPeso = $rubros->whereNull('ponderacion')->values();
+            if ($sinPeso->isEmpty()) continue;
+
+            $usado = (int) round($rubros->whereNotNull('ponderacion')->sum('ponderacion') * 100);
+            $disponible = max(0, $limite * 100 - $usado);
+            $base = intdiv($disponible, $sinPeso->count());
+            $resto = $disponible % $sinPeso->count();
+            foreach ($sinPeso as $index => $rubro) {
+                DB::table('rubros_evaluacion')->where('id', $rubro->id)->update([
+                    'ponderacion' => ($base + ($index < $resto ? 1 : 0)) / 100,
+                    'updated_at' => now(),
+                ]);
+            }
+        }
     }
 
     public function bulkSave(Request $request)
@@ -442,19 +588,17 @@ class RegistroCalificacionesController extends Controller
         $validated = $request->validate([
             'materias_id' => ['required', 'integer'],
             'numero_eval' => ['required', 'integer', 'min:1', 'max:4'],
-            'avg_eval_count' => ['nullable', 'integer', 'min:1', 'max:4'],
             'items' => ['required', 'array', 'min:1', 'max:5000'],
             'items.*.infoestudiantesifas_id' => ['required', 'integer'],
             'items.*.rubro_id' => ['required', 'integer'],
             'items.*.nota' => ['nullable', 'integer', 'min:0', 'max:1000'],
+            'items.*.valor_texto' => ['nullable', 'string', 'max:5000'],
         ]);
 
         $materiaId = (int) $validated['materias_id'];
         $numeroEval = (int) $validated['numero_eval'];
 
-        [, $materia, $avgEvalCountFromMateria, $institucionId] = $this->ensureMateriaInInstitucion($request, $materiaId);
-        $avgEvalCount = (int) ($validated['avg_eval_count'] ?? $avgEvalCountFromMateria);
-        if ($avgEvalCount < 1 || $avgEvalCount > 4) $avgEvalCount = $avgEvalCountFromMateria;
+        [, , , $institucionId] = $this->ensureMateriaInInstitucion($request, $materiaId);
 
         $eval = $this->ensureEvaluacion($materiaId, $numeroEval);
         $this->ensureAsistenciaRubro($eval->id);
@@ -485,25 +629,35 @@ class RegistroCalificacionesController extends Controller
             return response()->json(['message' => 'Uno o más estudiantes no pertenecen a la institución/materia'], 403);
         }
 
+        foreach ($items as $it) {
+            $rubro = $rubros->get((int) $it['rubro_id']);
+            if (!$rubro) {
+                return response()->json(['message' => 'Uno o más rubros no pertenecen a esta evaluación o están deshabilitados'], 422);
+            }
+            $esTexto = $rubro->clase === 'TEXTO';
+            $clave = $esTexto ? 'valor_texto' : 'nota';
+            $otraClave = $esTexto ? 'nota' : 'valor_texto';
+            if (!array_key_exists($clave, $it) || array_key_exists($otraClave, $it)) {
+                return response()->json(['message' => 'El valor no corresponde al tipo de columna'], 422);
+            }
+            if (!$esTexto && $it['nota'] !== null && (int) $it['nota'] > (int) $rubro->max_puntos) {
+                return response()->json(['message' => 'Una nota supera el máximo de su rubro'], 422);
+            }
+        }
+
         DB::beginTransaction();
         try {
-            // Upsert notas (sin tocar created_at en updates)
             foreach ($items as $it) {
                 $rubroId = (int) $it['rubro_id'];
-                if (!$rubros->has($rubroId)) continue;
-
                 $infoId = (int) $it['infoestudiantesifas_id'];
-                $nota = array_key_exists('nota', $it) ? $it['nota'] : null;
-                if ($nota !== null) {
-                    $nota = (int) round($nota);
-                }
-
-                DB::statement(
-                    'INSERT INTO notas_rubro (rubro_id, infoestudiantesifas_id, nota, created_at, updated_at)
-                     VALUES (?, ?, ?, NOW(), NOW())
-                     ON DUPLICATE KEY UPDATE nota = VALUES(nota), updated_at = VALUES(updated_at)',
-                    [$rubroId, $infoId, $nota]
-                );
+                DB::table('notas_rubro')->upsert([[
+                    'rubro_id' => $rubroId,
+                    'infoestudiantesifas_id' => $infoId,
+                    'nota' => $it['nota'] ?? null,
+                    'valor_texto' => $it['valor_texto'] ?? null,
+                    'created_at' => now(),
+                    'updated_at' => now(),
+                ]], ['rubro_id', 'infoestudiantesifas_id'], ['nota', 'valor_texto', 'updated_at']);
             }
 
             DB::commit();
